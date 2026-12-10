@@ -48,10 +48,20 @@ from typing import Dict, Iterator, List, Optional
 
 import requests
 from requests.adapters import HTTPAdapter
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import or_
 from urllib3.util.retry import Retry
 
 from uraas.config import config
-from uraas.database import Author, Item, SessionLocal
+from uraas.database import (
+    Author,
+    File,
+    Item,
+    ItemAffiliation,
+    SessionLocal,
+    item_authors,
+    item_collections,
+)
 from uraas.utils.ai_classifier import extract_keywords, sanitize_text
 
 logger = logging.getLogger(__name__)
@@ -935,3 +945,88 @@ def ingest_coverage(
         # local half of the answer is still worth returning.
         result["remote_error"] = str(exc)
     return result
+
+
+def purge_source_corpus(
+    source_label: str, apply: bool = False, allow_active: bool = False
+) -> Dict:
+    """Safely remove an ingested DOCiD* corpus (e.g. stale 'DOCiD (demo)').
+
+    Explicitly deletes dependent association and child rows in batches so
+    SQLite bind limits are never hit and never touches non-DOCiD crawled items.
+    """
+    label = (source_label or "").strip()
+    if not label.startswith("DOCiD"):
+        raise ValueError("Only DOCiD* source corpora may be purged")
+    if label == config.DOCID_SOURCE_LABEL and not allow_active:
+        raise ValueError(
+            "Refusing to purge the active DOCID_SOURCE_LABEL without allow_active=True"
+        )
+
+    session = SessionLocal()
+    try:
+        ids = [
+            r[0]
+            for r in session.query(Item.id)
+            .filter(Item.source_repository == label)
+            .all()
+        ]
+        if not apply or not ids:
+            return {
+                "source": label,
+                "matching_items": len(ids),
+                "deleted": 0,
+                "dry_run": not apply,
+            }
+
+        insp = sa_inspect(session.bind)
+        existing_tables = set(insp.get_table_names())
+        has_citations = "citations" in existing_tables
+        has_citation_metrics = "citation_metrics" in existing_tables
+        if has_citations or has_citation_metrics:
+            from uraas.services.citation_tracker import Citation, CitationMetrics
+
+        chunk_size = 500
+        deleted = 0
+        for i in range(0, len(ids), chunk_size):
+            batch = ids[i : i + chunk_size]
+            session.execute(
+                item_authors.delete().where(item_authors.c.item_id.in_(batch))
+            )
+            session.execute(
+                item_collections.delete().where(item_collections.c.item_id.in_(batch))
+            )
+            session.query(File).filter(File.item_id.in_(batch)).delete(
+                synchronize_session=False
+            )
+            session.query(ItemAffiliation).filter(
+                ItemAffiliation.item_id.in_(batch)
+            ).delete(synchronize_session=False)
+            if has_citations:
+                session.query(Citation).filter(
+                    or_(
+                        Citation.citing_item_id.in_(batch),
+                        Citation.cited_item_id.in_(batch),
+                    )
+                ).delete(synchronize_session=False)
+            if has_citation_metrics:
+                session.query(CitationMetrics).filter(
+                    CitationMetrics.item_id.in_(batch)
+                ).delete(synchronize_session=False)
+            deleted += (
+                session.query(Item)
+                .filter(Item.id.in_(batch))
+                .delete(synchronize_session=False)
+            )
+        session.commit()
+        return {
+            "source": label,
+            "matching_items": len(ids),
+            "deleted": deleted,
+            "dry_run": False,
+        }
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()

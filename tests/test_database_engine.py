@@ -50,3 +50,16 @@ def test_sqlite_urls_are_untouched():
         mp.setattr(db.config, "DATABASE_URL", "sqlite:///:memory:")
         engine = db._build_engine()
     assert engine.dialect.name == "sqlite"
+
+
+def test_sqlite_engine_enables_busy_timeout():
+    from sqlalchemy import text
+
+    import uraas.database as db
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(db.config, "DATABASE_URL", "sqlite:///:memory:")
+        engine = db._build_engine()
+    with engine.connect() as conn:
+        timeout_ms = conn.execute(text("PRAGMA busy_timeout")).scalar()
+    assert timeout_ms == 30000

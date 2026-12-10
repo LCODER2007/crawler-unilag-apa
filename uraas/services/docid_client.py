@@ -56,7 +56,7 @@ from uraas.utils.ai_classifier import sanitize_text
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 20
-DEFAULT_BASE_URL = "https://docid-core.africapidalliance.org/api/v1"
+DEFAULT_BASE_URL = "https://docid.africapidalliance.org/api"
 
 
 class DocIDConnectionError(Exception):

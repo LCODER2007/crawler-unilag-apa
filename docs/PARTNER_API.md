@@ -458,12 +458,12 @@ few or none. `GET /api/keywords/coverage` reports the real figure.
 no webhook for "here's the DocID we assigned, update your record." Every
 other endpoint is URAAS serving data out.
 
-**Direction of travel.** URAAS points at production DOCiD
-(`https://docid-core.africapidalliance.org/api/v1`, `DOCiD (production)`) by
-default for ingest, enrichment, and related-paper lookups. Automatic
-push-to-DOCiD after each crawl (`URAAS_ENABLE_DOCID_PUSH`) is **disabled by
-default** (`false`) in production so crawls do not automatically publish live
-records unless explicitly opted in; DOCiD pulls unpushed records from
+**Direction of travel.** URAAS points at live production DOCiD
+(`https://docid.africapidalliance.org/api`, `DOCiD (production)`) by default
+for ingest, enrichment, and related-paper lookups. Automatic push-to-DOCiD
+after each crawl (`URAAS_ENABLE_DOCID_PUSH`) is **disabled by default**
+(`false`) in production so crawls do not automatically publish live records
+unless explicitly opted in; DOCiD pulls unpushed records from
 `/api/papers/tree` + `/api/papers/<id>`.
 
 ## For URAAS admins - issuing/revoking keys

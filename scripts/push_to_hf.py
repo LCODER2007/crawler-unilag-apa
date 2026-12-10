@@ -286,8 +286,8 @@ SPACE_VARIABLES = [
     ("SMTP_PORT", "587"),
     ("SMTP_USE_TLS", "true"),
     ("URAAS_ENABLE_DOCID_PUSH", "false"),
-    ("DOCID_API_URL", "https://docid-core.africapidalliance.org/api/v1"),
-    ("DOCID_INGEST_API_URL", "https://docid-core.africapidalliance.org/api/v1"),
+    ("DOCID_API_URL", "https://docid.africapidalliance.org/api"),
+    ("DOCID_INGEST_API_URL", "https://docid.africapidalliance.org/api"),
     ("DOCID_SOURCE_LABEL", "DOCiD (production)"),
 ]
 

@@ -56,10 +56,10 @@ services:
       # inline and the workers will sit idle.
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-uraas_redis_pass}@redis:6379/1
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-uraas_redis_pass}@redis:6379/2
-      DOCID_INGEST_API_URL: ${DOCID_INGEST_API_URL:-https://docid-core.africapidalliance.org/api/v1}
+      DOCID_INGEST_API_URL: ${DOCID_INGEST_API_URL:-https://docid.africapidalliance.org/api}
       DOCID_SOURCE_LABEL: ${DOCID_SOURCE_LABEL:-DOCiD (production)}
       URAAS_ENABLE_DOCID_PUSH: ${URAAS_ENABLE_DOCID_PUSH:-false}
-      DOCID_API_URL: ${DOCID_API_URL:-https://docid-core.africapidalliance.org/api/v1}
+      DOCID_API_URL: ${DOCID_API_URL:-https://docid.africapidalliance.org/api}
       DOCID_EMAIL: ${DOCID_EMAIL:-}
       DOCID_PASSWORD: ${DOCID_PASSWORD:-}
       STORAGE_PATH: /app/storage/pdfs
@@ -135,10 +135,10 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:-uraas_redis_pass}@redis:6379/0
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-uraas_redis_pass}@redis:6379/1
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-uraas_redis_pass}@redis:6379/2
-      DOCID_INGEST_API_URL: ${DOCID_INGEST_API_URL:-https://docid-core.africapidalliance.org/api/v1}
+      DOCID_INGEST_API_URL: ${DOCID_INGEST_API_URL:-https://docid.africapidalliance.org/api}
       DOCID_SOURCE_LABEL: ${DOCID_SOURCE_LABEL:-DOCiD (production)}
       URAAS_ENABLE_DOCID_PUSH: ${URAAS_ENABLE_DOCID_PUSH:-false}
-      DOCID_API_URL: ${DOCID_API_URL:-https://docid-core.africapidalliance.org/api/v1}
+      DOCID_API_URL: ${DOCID_API_URL:-https://docid.africapidalliance.org/api}
       DOCID_EMAIL: ${DOCID_EMAIL:-}
       DOCID_PASSWORD: ${DOCID_PASSWORD:-}
       STORAGE_PATH: /app/storage/pdfs

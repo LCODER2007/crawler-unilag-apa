@@ -135,6 +135,7 @@ ADMIN_ENDPOINTS = {
     "admin_docid_incremental",
     "admin_docid_ingest_record",
     "admin_docid_reclassify",
+    "admin_docid_purge_source",
     # Also reachable via a valid partner API key (see PARTNER_ENDPOINTS) - # that path is checked earlier in _enforce_authentication and returns
     # before this set is ever consulted. Listing them here only closes the
     # session-cookie path: without this, any logged-in VIEWER (meant to be
@@ -715,6 +716,13 @@ def get_paper(item_id):
             {
                 "id": item.id,
                 "docid": item.docid or "",
+                "source_record_id": item.source_record_id or "",
+                "docid_publication_id": item.docid_publication_id
+                or (
+                    item.source_record_id
+                    if (item.source_repository or "").startswith("DOCiD")
+                    else ""
+                ),
                 "ark": item.ark or "",
                 "ark_url": f"/{item.ark}" if item.ark else "",
                 "cited_by_count": item.cited_by_count or 0,
@@ -2237,6 +2245,7 @@ def admin_sync_citation_graph(item_id):
 # recurring traffic to a third party.
 _docid_auto_sync_started = False
 _docid_auto_sync_state = {"runs": 0, "last_result": None, "last_error": None}
+_docid_ingest_lock = threading.Lock()
 
 
 def _docid_auto_sync_loop():
@@ -2254,6 +2263,12 @@ def _docid_auto_sync_loop():
 
     _time.sleep(max(0, config.DOCID_AUTO_SYNC_DELAY_S))
     while True:
+        if not _docid_ingest_lock.acquire(blocking=False):
+            logger.info(
+                "[docid-auto-sync] skipped tick because another ingest is running"
+            )
+            _time.sleep(max(60, config.DOCID_AUTO_SYNC_INTERVAL_S))
+            continue
         try:
             result = docid_incremental(max_pages=config.DOCID_AUTO_SYNC_MAX_PAGES)
             _docid_auto_sync_state["runs"] += 1
@@ -2268,6 +2283,8 @@ def _docid_auto_sync_loop():
             # A third party being down must never take the dashboard with it.
             _docid_auto_sync_state["last_error"] = str(exc)
             logger.error("[docid-auto-sync] failed: %s", exc)
+        finally:
+            _docid_ingest_lock.release()
         _time.sleep(max(60, config.DOCID_AUTO_SYNC_INTERVAL_S))
 
 
@@ -2440,14 +2457,17 @@ def admin_docid_backfill():
             )
 
         def run():
-            try:
-                result = docid_backfill(
-                    start_page=start_page, max_pages=max_pages, page_size=page_size
-                )
-                logger.info("docid backfill finished dispatching: %s", result)
-                analytics_cache.invalidate_all()
-            except Exception as exc:
-                logger.error("docid backfill failed: %s", exc)
+            with _docid_ingest_lock:
+                try:
+                    result = docid_backfill(
+                        start_page=start_page,
+                        max_pages=max_pages,
+                        page_size=page_size,
+                    )
+                    logger.info("docid backfill finished dispatching: %s", result)
+                    analytics_cache.invalidate_all()
+                except Exception as exc:
+                    logger.error("docid backfill failed: %s", exc)
 
         threading.Thread(target=run, daemon=True).start()
         return jsonify(
@@ -2484,13 +2504,14 @@ def admin_docid_incremental():
         from uraas.tasks import docid_incremental, queue_status
 
         def run():
-            try:
-                logger.info(
-                    "docid incremental: %s", docid_incremental(max_pages=max_pages)
-                )
-                analytics_cache.invalidate_all()
-            except Exception as exc:
-                logger.error("docid incremental failed: %s", exc)
+            with _docid_ingest_lock:
+                try:
+                    logger.info(
+                        "docid incremental: %s", docid_incremental(max_pages=max_pages)
+                    )
+                    analytics_cache.invalidate_all()
+                except Exception as exc:
+                    logger.error("docid incremental failed: %s", exc)
 
         threading.Thread(target=run, daemon=True).start()
         return jsonify(
@@ -2529,6 +2550,29 @@ def admin_docid_reclassify():
     except Exception as e:
         logger.error(f"admin_docid_reclassify: {e}")
         return api_error(str(e))
+
+
+@app.route("/api/admin/docid/purge-source", methods=["POST"])
+def admin_docid_purge_source():
+    """Remove an ingested DOCiD* corpus (admin only, dry-run by default)."""
+    payload = request.get_json(silent=True) or {}
+    source_label = payload.get("source_label", "DOCiD (demo)")
+    apply = bool(payload.get("apply", False))
+    allow_active = bool(payload.get("allow_active", False))
+    try:
+        from uraas.services.docid_ingest import purge_source_corpus
+
+        result = purge_source_corpus(
+            source_label, apply=apply, allow_active=allow_active
+        )
+        if result.get("deleted"):
+            analytics_cache.invalidate_all()
+        return jsonify(result)
+    except ValueError as exc:
+        return api_error(str(exc), 400)
+    except Exception as exc:
+        logger.error(f"admin_docid_purge_source: {exc}")
+        return api_error(str(exc))
 
 
 @app.route("/api/admin/docid/ingest/record/<publication_id>", methods=["POST"])

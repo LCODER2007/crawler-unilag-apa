@@ -13,10 +13,11 @@ and which records carry a given keyword.
 """
 
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import and_, func, or_
 
+from uraas.config import config
 from uraas.database import Item, SessionLocal
 from uraas.services.sc_engine import SC_FILTER
 from uraas.utils.ai_classifier import extract_keywords
@@ -201,7 +202,7 @@ def search_by_keyword(
         session.close()
 
 
-def _docid_publication_id(item: Item) -> Optional[str]:
+def _docid_publication_id(item: Any) -> Optional[str]:
     """Return DOCiD's integer publication id (as str) if URAAS holds one."""
     if getattr(item, "docid_publication_id", None):
         return str(item.docid_publication_id)
@@ -230,39 +231,51 @@ def related_by_keywords(
         if not item:
             return []
         source_words = {w.lower() for w in _split(item.ai_keywords)}
+        if not source_words and (item.title or item.abstract):
+            extracted = _extract_for_item(item)
+            if extracted:
+                item.ai_keywords = SEPARATOR.join(extracted)
+                try:
+                    session.commit()
+                except Exception as exc:
+                    session.rollback()
+                    logger.error(
+                        "could not persist lazy keywords for item %s: %s",
+                        item_id,
+                        exc,
+                    )
+                source_words = {w.lower() for w in extracted}
         if not source_words:
             return []
 
         # Narrow the scan to records sharing at least one keyword rather than
-        # loading the whole table. The OR of ILIKEs is a scan either way, but
-        # it is one the database does rather than one Python does over every
-        # row in the corpus.
+        # loading the whole table. Project only the columns needed to score and
+        # format results so we can safely scan the full DOCiD corpus without
+        # truncating at 500 rows.
         clauses = [Item.ai_keywords.ilike(f"%{w}%") for w in list(source_words)[:20]]
-        q = session.query(Item).filter(
-            Item.id != item_id, Item.ai_keywords.isnot(None), or_(*clauses)
-        )
+        q = session.query(
+            Item.id,
+            Item.title,
+            Item.doi,
+            Item.docid,
+            Item.source_repository,
+            Item.source_record_id,
+            Item.docid_publication_id,
+            Item.publication_date,
+            Item.ai_keywords,
+        ).filter(Item.id != item_id, Item.ai_keywords.isnot(None), or_(*clauses))
         if docid_only:
-            if source_label:
-                q = q.filter(
-                    or_(
-                        and_(
-                            Item.source_repository == source_label,
-                            Item.source_record_id.isnot(None),
-                        ),
-                        Item.docid_publication_id.isnot(None),
-                    )
+            effective_label = source_label or config.DOCID_SOURCE_LABEL
+            q = q.filter(
+                or_(
+                    and_(
+                        Item.source_repository == effective_label,
+                        Item.source_record_id.isnot(None),
+                    ),
+                    Item.docid_publication_id.isnot(None),
                 )
-            else:
-                q = q.filter(
-                    or_(
-                        and_(
-                            Item.source_repository.startswith("DOCiD"),
-                            Item.source_record_id.isnot(None),
-                        ),
-                        Item.docid_publication_id.isnot(None),
-                    )
-                )
-        candidates = q.limit(500).all()
+            )
+        candidates = q.limit(10000).all()
 
         scored = []
         for cand in candidates:

@@ -19,7 +19,8 @@ someone else's platform by accident.
 
 | | Base URL | Notes |
 |---|---|---|
-| Production | `https://docid-core.africapidalliance.org/api/v1` | Default. 4,363 publications as of 2026-12-10 |
+| Production (live portal) | `https://docid.africapidalliance.org/api` | Default. 4,844 publications as of 2026-12-10 |
+| Core API mirror | `https://docid-core.africapidalliance.org/api/v1` | Alternate API host (4,363 publications as of 2026-12-10) |
 | Demo | `https://docid-demo.africapidalliance.org/api/v1` | Staging/demo instance, same API shape |
 
 Interactive docs are at `/apidocs/` on either host, and the machine-readable
@@ -69,6 +70,17 @@ and covered by tests:
 The enrichment endpoints resolve against `DOCID_SOURCE_LABEL`, so they serve
 whichever instance is configured; `enrichment_by_source_id()` and
 `enrichment_page()` both take an explicit `source_label` to read the other.
+
+When switching environments on an existing database (e.g. demo → production),
+purge stale ingested rows first so unique `Item.docid` / `Item.doi` strings
+are free for the active corpus:
+
+```
+POST /api/admin/docid/purge-source   {"source_label": "DOCiD (demo)", "apply": true}
+```
+
+Or pass `--purge-demo --reset-production` to `scripts/ingest_docid_to_live.py`
+before backfilling.
 
 ---
 

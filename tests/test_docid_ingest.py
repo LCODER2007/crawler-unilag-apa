@@ -746,31 +746,48 @@ def test_a_shared_handle_url_does_not_fail_the_record(dspace_record):
     """
     import uraas.services.docid_ingest as di
 
-    assert dspace_record.get("handle_url")
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (demo)")
-        upsert_publication(
-            dspace_record,
-            api_base="https://docid-demo.africapidalliance.org/api/v1",
-        )
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (production)")
-        result = upsert_publication(
-            _as_production(dspace_record),
-            api_base="https://docid-core.africapidalliance.org/api/v1",
-        )
+    sample = dict(dspace_record)
+    sample["id"] = 9994185
+    sample["handle_url"] = "https://erepository.uonbi.ac.ke/items/synthetic-9994185"
+    sample["document_docid"] = "uon/synthetic-9994185"
 
-    session = SessionLocal()
+    created_ids = []
     try:
-        item = session.query(Item).filter(Item.id == result["item_id"]).first()
-        url, uri, docid = item.url, item.dc_identifier_uri, item.docid
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (demo)")
+            first = upsert_publication(
+                sample,
+                api_base="https://docid-demo.africapidalliance.org/api/v1",
+            )
+            created_ids.append(first["item_id"])
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (production)")
+            result = upsert_publication(
+                _as_production(sample),
+                api_base="https://docid-core.africapidalliance.org/api/v1",
+            )
+            created_ids.append(result["item_id"])
+
+        session = SessionLocal()
+        try:
+            item = session.query(Item).filter(Item.id == result["item_id"]).first()
+            url, uri, docid = item.url, item.dc_identifier_uri, item.docid
+        finally:
+            session.close()
+        assert "docid-core" in url, "duplicate did not fall back to its own permalink"
+        # The real landing page must survive on the duplicate, not be thrown away.
+        assert uri == sample["handle_url"]
+        # docid is UNIQUE and the first copy claimed it.
+        assert docid is None
     finally:
-        session.close()
-    assert "docid-core" in url, "duplicate did not fall back to its own permalink"
-    # The real landing page must survive on the duplicate, not be thrown away.
-    assert uri == dspace_record["handle_url"]
-    # docid is UNIQUE and the first copy claimed it.
-    assert docid is None
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+        finally:
+            cleanup.close()
 
 
 def test_provenance_url_names_the_instance_the_record_came_from():
@@ -1085,12 +1102,10 @@ def test_docid_push_defaults_to_production_off_and_stores_publication_id(monkeyp
         related_by_source_id,
     )
 
-    assert dc.DEFAULT_BASE_URL == "https://docid-core.africapidalliance.org/api/v1"
+    assert dc.DEFAULT_BASE_URL == "https://docid.africapidalliance.org/api"
     assert config.ENABLE_DOCID_PUSH is False
-    assert config.DOCID_API_URL == "https://docid-core.africapidalliance.org/api/v1"
-    assert (
-        config.DOCID_INGEST_API_URL == "https://docid-core.africapidalliance.org/api/v1"
-    )
+    assert config.DOCID_API_URL == "https://docid.africapidalliance.org/api"
+    assert config.DOCID_INGEST_API_URL == "https://docid.africapidalliance.org/api"
     assert config.DOCID_SOURCE_LABEL == "DOCiD (production)"
 
     monkeypatch.setattr(dc.config, "DOCID_EMAIL", "test@unilag.edu.ng")
@@ -1098,11 +1113,11 @@ def test_docid_push_defaults_to_production_off_and_stores_publication_id(monkeyp
     monkeypatch.setattr(
         dc.config,
         "DOCID_API_URL",
-        "https://docid-core.africapidalliance.org/api/v1",
+        "https://docid.africapidalliance.org/api",
     )
 
     client = dc.DocIDClient()
-    assert client.base == "https://docid-core.africapidalliance.org/api/v1"
+    assert client.base == "https://docid.africapidalliance.org/api"
     client.access_token = "fake-jwt"
     client.user_id = 42
 
@@ -1211,3 +1226,184 @@ def test_docid_push_defaults_to_production_off_and_stores_publication_id(monkeyp
             cleanup.commit()
         finally:
             cleanup.close()
+
+
+def test_purge_source_corpus_guards_and_deletes():
+    from uraas.services.docid_ingest import purge_source_corpus
+
+    with pytest.raises(ValueError, match="DOCiD\\*"):
+        purge_source_corpus("OpenAlex", apply=False)
+
+    with pytest.raises(ValueError, match="active"):
+        purge_source_corpus(config.DOCID_SOURCE_LABEL, apply=True)
+
+    session = SessionLocal()
+    created_ids = []
+    try:
+        demo_item = Item(
+            title="Synthetic Stale Demo Item",
+            url="https://example.org/synthetic/purge-demo-1",
+            source_repository="DOCiD (demo)",
+            source_record_id="999801",
+            docid="20.500.14351/testpurgedemo999801",
+            special_collection_score=3.0,
+        )
+        prod_item = Item(
+            title="Synthetic Active Prod Item",
+            url="https://example.org/synthetic/purge-prod-1",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="999802",
+            docid="20.500.14351/testpurgeprod999802",
+            special_collection_score=3.0,
+        )
+        local_item = Item(
+            title="Synthetic Local OpenAlex Item",
+            url="https://example.org/synthetic/purge-local-1",
+            source_repository="OpenAlex",
+            special_collection_score=3.0,
+        )
+        session.add_all([demo_item, prod_item, local_item])
+        session.commit()
+        created_ids = [demo_item.id, prod_item.id, local_item.id]
+        demo_id, prod_id, local_id = created_ids
+    finally:
+        session.close()
+
+    try:
+        dry = purge_source_corpus("DOCiD (demo)", apply=False)
+        assert dry["dry_run"] is True
+        assert dry["deleted"] == 0
+        assert dry["matching_items"] >= 1
+
+        applied = purge_source_corpus("DOCiD (demo)", apply=True)
+        assert applied["dry_run"] is False
+        assert applied["deleted"] >= 1
+
+        check = SessionLocal()
+        try:
+            assert check.query(Item).filter(Item.id == demo_id).first() is None
+            assert check.query(Item).filter(Item.id == prod_id).first() is not None
+            assert check.query(Item).filter(Item.id == local_id).first() is not None
+        finally:
+            check.close()
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+        finally:
+            cleanup.close()
+
+
+def test_viewer_cannot_purge_source_corpus(viewer_client):
+    from uraas.dashboard.app import ADMIN_ENDPOINTS, PARTNER_ENDPOINTS
+
+    assert "admin_docid_purge_source" in ADMIN_ENDPOINTS
+    assert "admin_docid_purge_source" not in PARTNER_ENDPOINTS
+
+    assert (
+        viewer_client.post(
+            "/api/admin/docid/purge-source",
+            json={"source_label": "DOCiD (demo)", "apply": False},
+        ).status_code
+        == 403
+    )
+
+
+def test_admin_purge_source_endpoint_and_dry_run(admin_client):
+    bad = admin_client.post(
+        "/api/admin/docid/purge-source",
+        json={"source_label": "OpenAlex", "apply": False},
+    )
+    assert bad.status_code == 400
+
+    ok = admin_client.post(
+        "/api/admin/docid/purge-source",
+        json={"source_label": "DOCiD (demo)", "apply": False},
+    )
+    assert ok.status_code == 200
+    body = ok.get_json()
+    assert body["dry_run"] is True
+    assert "matching_items" in body
+
+
+def test_related_by_keywords_docid_only_defaults_to_active_source_and_lazy_extracts():
+    from uraas.services.keyword_service import related_by_keywords
+
+    session = SessionLocal()
+    created_ids = []
+    try:
+        src = Item(
+            title="Zzlazyethnobotany Yoruba Medicinal Knowledge Study",
+            abstract="Study of zzlazyethnobotany and indigenous knowledge.",
+            url="https://example.org/synthetic/rel-lazy-src",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="999811",
+            docid="20.500.14351/testrelsrc999811",
+            ai_keywords=None,
+            special_collection_score=6.0,
+        )
+        active_match = Item(
+            title="Active Prod Match",
+            url="https://example.org/synthetic/rel-lazy-prod",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="999812",
+            docid="20.500.14351/testrelprod999812",
+            ai_keywords="zzlazyethnobotany, indigenous knowledge",
+            special_collection_score=6.0,
+        )
+        stale_demo = Item(
+            title="Stale Demo Match",
+            url="https://example.org/synthetic/rel-lazy-demo",
+            source_repository="DOCiD (demo)",
+            source_record_id="999813",
+            docid="20.500.14351/testreldemo999813",
+            ai_keywords="zzlazyethnobotany, indigenous knowledge",
+            special_collection_score=6.0,
+        )
+        session.add_all([src, active_match, stale_demo])
+        session.commit()
+        created_ids = [src.id, active_match.id, stale_demo.id]
+        src_id, active_id, demo_id = created_ids
+    finally:
+        session.close()
+
+    try:
+        results = related_by_keywords(src_id, limit=20, docid_only=True)
+        ids = {r["id"] for r in results}
+        assert active_id in ids
+        assert demo_id not in ids
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+        finally:
+            cleanup.close()
+
+
+def test_backfill_passes_known_ids_to_page_tasks(monkeypatch):
+    import uraas.services.docid_ingest as di
+    import uraas.tasks as tasks
+
+    class FakeClient:
+        def list_publications(self, page=1, page_size=100, order="asc"):
+            return {"pagination": {"total": 2, "total_pages": 1}, "data": []}
+
+    dispatched = []
+    monkeypatch.setattr(di, "DocIDReadClient", lambda: FakeClient())
+    monkeypatch.setattr(di, "known_source_ids", lambda: {"101", "102"})
+    monkeypatch.setattr(
+        tasks.docid_ingest_page,
+        "delay",
+        lambda **kwargs: dispatched.append(kwargs),
+    )
+
+    summary = tasks.docid_backfill(start_page=1, max_pages=1, page_size=50)
+    assert summary["pages_dispatched"] == 1
+    assert len(dispatched) == 1
+    assert set(dispatched[0]["known_ids"]) == {"101", "102"}

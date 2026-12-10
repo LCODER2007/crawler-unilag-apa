@@ -65,6 +65,22 @@ def main():
         help="pages submitted per request (default 5)",
     )
     parser.add_argument(
+        "--start-page",
+        type=int,
+        default=1,
+        help="page to begin backfilling from (default 1)",
+    )
+    parser.add_argument(
+        "--purge-demo",
+        action="store_true",
+        help="delete stale DOCiD (demo) rows on the target instance before backfilling",
+    )
+    parser.add_argument(
+        "--reset-production",
+        action="store_true",
+        help="delete existing DOCiD (production) rows before backfilling (use when switching API hosts)",
+    )
+    parser.add_argument(
         "--max-chunks",
         type=int,
         default=0,
@@ -92,8 +108,35 @@ def main():
         sys.exit(f"login failed ({r.status_code}) - check the admin credentials")
     print("Logged in.")
 
+    if args.purge_demo:
+        pr = session.post(
+            f"{base_url}/api/admin/docid/purge-source",
+            json={"source_label": "DOCiD (demo)", "apply": True},
+            timeout=120,
+        )
+        if pr.status_code != 200:
+            sys.exit(f"purge-demo failed ({pr.status_code}): {pr.text[:300]}")
+        print(f"Purged DOCiD (demo): {pr.json()}")
+
+    if args.reset_production:
+        pr = session.post(
+            f"{base_url}/api/admin/docid/purge-source",
+            json={
+                "source_label": "DOCiD (production)",
+                "apply": True,
+                "allow_active": True,
+            },
+            timeout=120,
+        )
+        if pr.status_code != 200:
+            sys.exit(f"reset-production failed ({pr.status_code}): {pr.text[:300]}")
+        print(f"Reset DOCiD (production): {pr.json()}")
+
     start = coverage(session, base_url)
     remote_total = start.get("remote_total") or 0
+    total_pages = (
+        (remote_total + args.page_size - 1) // args.page_size if remote_total else 0
+    )
     print(
         f"Before: {start['records_held']} of {remote_total} records held "
         f"({start.get('coverage_pct')}%)"
@@ -105,11 +148,14 @@ def main():
         )
 
     chunk = 0
-    start_page = start["records_held"] // args.page_size + 1
+    start_page = max(1, args.start_page)
     while True:
         chunk += 1
         if args.max_chunks and chunk > args.max_chunks:
             print(f"Stopping after {args.max_chunks} chunk(s) as requested.")
+            break
+        if total_pages and start_page > total_pages:
+            print(f"Reached final page ({total_pages}).")
             break
 
         held_before = coverage(session, base_url)["records_held"]
@@ -117,8 +163,13 @@ def main():
             print("Corpus fully ingested.")
             break
 
+        end_page = (
+            min(total_pages, start_page + args.pages_per_chunk - 1)
+            if total_pages
+            else start_page + args.pages_per_chunk - 1
+        )
         print(
-            f"\nChunk {chunk}: pages {start_page}..{start_page + args.pages_per_chunk - 1} "
+            f"\nChunk {chunk}: pages {start_page}..{end_page} "
             f"at page_size={args.page_size}"
         )
         r = session.post(
@@ -145,6 +196,8 @@ def main():
             if held == last:
                 quiet += 1
                 print(f"  {held} held (unchanged {quiet}/{QUIET_POLLS_TO_GIVE_UP})")
+                if held == held_before and quiet >= 3:
+                    break
             else:
                 quiet = 0
                 print(f"  {held} held (+{held - last})")
@@ -153,9 +206,6 @@ def main():
                 break
 
         start_page += args.pages_per_chunk
-        if last == held_before:
-            print("  chunk added nothing - stopping rather than looping.")
-            break
 
     end = coverage(session, base_url)
     print(

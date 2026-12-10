@@ -13,7 +13,7 @@ from datetime import datetime
 from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer
 from sqlalchemy import String
 from sqlalchemy import String as SAString
-from sqlalchemy import Table, Text, cast, create_engine, extract, func
+from sqlalchemy import Table, Text, cast, create_engine, event, extract, func
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 from uraas.config import config
@@ -462,7 +462,21 @@ def _build_engine():
     if url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
     if url.startswith("sqlite"):
-        return create_engine(url, connect_args={"check_same_thread": False})
+        eng = create_engine(
+            url, connect_args={"check_same_thread": False, "timeout": 30}
+        )
+
+        @event.listens_for(eng, "connect")
+        def _set_sqlite_pragmas(dbapi_conn, _connection_record):
+            try:
+                cur = dbapi_conn.cursor()
+                cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA busy_timeout=30000")
+                cur.close()
+            except Exception:
+                pass
+
+        return eng
     return create_engine(url, pool_pre_ping=True, pool_recycle=3600)
 
 

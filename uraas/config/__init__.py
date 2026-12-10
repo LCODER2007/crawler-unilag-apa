@@ -138,16 +138,16 @@ class Config:
     # Leave blank to skip auto-deposit; set to a collection UUID to enable it.
     DSPACE_COLLECTION_UUID = os.getenv("DSPACE_COLLECTION_UUID", "")
 
-    # -- Africa PID Alliance DOCiD™ platform (docid-core production by default)
+    # -- Africa PID Alliance DOCiD™ platform (live production by default) -----
     # Real registration API - distinct from uraas.utils.docid_generator, which
     # is a purely local placeholder hash used until real credentials exist.
-    # Defaults to production (docid-core, matching DOCID_INGEST_API_URL);
+    # Defaults to the live production DOCiD API (matching DOCID_INGEST_API_URL);
     # override DOCID_API_URL explicitly to target demo
-    # (https://docid-demo.africapidalliance.org/api/v1) or the web proxy
-    # (https://docid.africapidalliance.org/api). Leave EMAIL/PASSWORD blank or
-    # URAAS_ENABLE_DOCID_PUSH=false to keep auto-push disabled.
+    # (https://docid-demo.africapidalliance.org/api/v1) or docid-core
+    # (https://docid-core.africapidalliance.org/api/v1). Leave EMAIL/PASSWORD
+    # blank or URAAS_ENABLE_DOCID_PUSH=false to keep auto-push disabled.
     DOCID_API_URL = os.getenv(
-        "DOCID_API_URL", "https://docid-core.africapidalliance.org/api/v1"
+        "DOCID_API_URL", "https://docid.africapidalliance.org/api"
     ).rstrip("/")
     DOCID_EMAIL = os.getenv("DOCID_EMAIL", "")
     DOCID_PASSWORD = os.getenv("DOCID_PASSWORD", "")
@@ -159,12 +159,13 @@ class Config:
     # instead of only the local crawl.
     #
     # Production (default):
+    #   https://docid.africapidalliance.org/api
+    # Alternate / Demo:
     #   https://docid-core.africapidalliance.org/api/v1
-    # Demo:
     #   https://docid-demo.africapidalliance.org/api/v1
-    # Reads are unauthenticated on both.
+    # Reads are unauthenticated across all three.
     DOCID_INGEST_API_URL = os.getenv(
-        "DOCID_INGEST_API_URL", "https://docid-core.africapidalliance.org/api/v1"
+        "DOCID_INGEST_API_URL", "https://docid.africapidalliance.org/api"
     ).rstrip("/")
 
     # Stamped onto every ingested record's source_repository, so DOCiD records

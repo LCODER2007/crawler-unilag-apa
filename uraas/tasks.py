@@ -215,9 +215,10 @@ def docid_backfill(
     This dispatches and returns; it does not wait. Poll ingest coverage to
     follow progress.
     """
-    from uraas.services.docid_ingest import DocIDReadClient
+    from uraas.services.docid_ingest import DocIDReadClient, known_source_ids
 
     size = page_size or config.DOCID_INGEST_PAGE_SIZE
+    known = list(known_source_ids())
     client = DocIDReadClient()
     first = client.list_publications(page=start_page, page_size=size, order="asc")
     pagination = first.get("pagination") or {}
@@ -230,7 +231,7 @@ def docid_backfill(
 
     dispatched = 0
     for page in range(start_page, last_page + 1):
-        docid_ingest_page.delay(page=page, page_size=size, order="asc")
+        docid_ingest_page.delay(page=page, page_size=size, order="asc", known_ids=known)
         dispatched += 1
 
     summary = {
