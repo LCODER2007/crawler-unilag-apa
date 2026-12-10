@@ -19,8 +19,8 @@ someone else's platform by accident.
 
 | | Base URL | Notes |
 |---|---|---|
-| Demo | `https://docid-demo.africapidalliance.org/api/v1` | Default. 3,726 publications as of 2026-09-26 |
-| Production | `https://docid-core.africapidalliance.org/api/v1` | Same API shape |
+| Production | `https://docid-core.africapidalliance.org/api/v1` | Default. 4,363 publications as of 2026-12-10 |
+| Demo | `https://docid-demo.africapidalliance.org/api/v1` | Staging/demo instance, same API shape |
 
 Interactive docs are at `/apidocs/` on either host, and the machine-readable
 OpenAPI 2.0 spec at `/apispec_1.json` (180 endpoints).

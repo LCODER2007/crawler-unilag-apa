@@ -285,8 +285,10 @@ SPACE_VARIABLES = [
     ("SMTP_HOST", "smtp.gmail.com"),
     ("SMTP_PORT", "587"),
     ("SMTP_USE_TLS", "true"),
-    ("URAAS_ENABLE_DOCID_PUSH", "true"),
-    ("DOCID_API_URL", "https://docid-demo.africapidalliance.org/api/v1"),
+    ("URAAS_ENABLE_DOCID_PUSH", "false"),
+    ("DOCID_API_URL", "https://docid-core.africapidalliance.org/api/v1"),
+    ("DOCID_INGEST_API_URL", "https://docid-core.africapidalliance.org/api/v1"),
+    ("DOCID_SOURCE_LABEL", "DOCiD (production)"),
 ]
 
 # Set as HF *Secrets*, never Variables - a Variable is readable by anyone who

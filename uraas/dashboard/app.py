@@ -374,10 +374,10 @@ def _auto_register_docid():
     cleanly (prints "[DISABLED]", exits 0) when DOCID_EMAIL/DOCID_PASSWORD
     aren't configured.
 
-    On by default (config.ENABLE_DOCID_PUSH) targeting docid-demo so newly
-    crawled strong-affiliation Special Collections items are registered
-    automatically; still no-ops cleanly when DOCID_EMAIL/DOCID_PASSWORD are
-    unset or when URAAS_ENABLE_DOCID_PUSH=0.
+    Off by default on production (config.ENABLE_DOCID_PUSH=false) so crawls
+    do not automatically publish live records to docid-core unless explicitly
+    opted in via URAAS_ENABLE_DOCID_PUSH=1 (and DOCID_EMAIL/DOCID_PASSWORD
+    are set).
     """
     import sys as _sys
 

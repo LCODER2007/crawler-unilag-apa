@@ -260,10 +260,10 @@ def test_upsert_never_blanks_an_existing_value(dspace_record):
 
 
 def test_ingested_records_are_distinguishable_from_the_local_crawl(dspace_record):
-    upsert_publication(dspace_record)
+    result = upsert_publication(dspace_record)
     session = SessionLocal()
     try:
-        item = session.query(Item).filter(Item.source_record_id == "4185").first()
+        item = session.query(Item).filter(Item.id == result["item_id"]).first()
     finally:
         session.close()
     assert item.source_repository == config.DOCID_SOURCE_LABEL
@@ -710,11 +710,19 @@ def test_a_second_source_cannot_steal_the_first_sources_record(dspace_record):
     """
     import uraas.services.docid_ingest as di
 
-    first = upsert_publication(dspace_record)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (demo)")
+        first = upsert_publication(
+            dspace_record,
+            api_base="https://docid-demo.africapidalliance.org/api/v1",
+        )
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (production)")
-        second = upsert_publication(_as_production(dspace_record))
+        second = upsert_publication(
+            _as_production(dspace_record),
+            api_base="https://docid-core.africapidalliance.org/api/v1",
+        )
 
     assert second["item_id"] != first["item_id"], "production stole the demo record"
 
@@ -726,7 +734,7 @@ def test_a_second_source_cannot_steal_the_first_sources_record(dspace_record):
         }
     finally:
         session.close()
-    assert labels == {config.DOCID_SOURCE_LABEL, "DOCiD (production)"}
+    assert {"DOCiD (demo)", "DOCiD (production)"} <= labels
 
 
 def test_a_shared_handle_url_does_not_fail_the_record(dspace_record):
@@ -739,7 +747,12 @@ def test_a_shared_handle_url_does_not_fail_the_record(dspace_record):
     import uraas.services.docid_ingest as di
 
     assert dspace_record.get("handle_url")
-    upsert_publication(dspace_record)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (demo)")
+        upsert_publication(
+            dspace_record,
+            api_base="https://docid-demo.africapidalliance.org/api/v1",
+        )
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (production)")
         result = upsert_publication(
@@ -780,7 +793,12 @@ def test_provenance_url_names_the_instance_the_record_came_from():
 def test_each_instance_stays_separately_addressable(dspace_record):
     import uraas.services.docid_ingest as di
 
-    upsert_publication(dspace_record)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (demo)")
+        upsert_publication(
+            dspace_record,
+            api_base="https://docid-demo.africapidalliance.org/api/v1",
+        )
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(di.config, "DOCID_SOURCE_LABEL", "DOCiD (production)")
         upsert_publication(
@@ -788,7 +806,7 @@ def test_each_instance_stays_separately_addressable(dspace_record):
             api_base="https://docid-core.africapidalliance.org/api/v1",
         )
 
-    for label in (config.DOCID_SOURCE_LABEL, "DOCiD (production)"):
+    for label in ("DOCiD (demo)", "DOCiD (production)"):
         found = di.enrichment_by_source_id(4185, source_label=label)
         assert found is not None, f"{label} corpus not addressable"
         assert found["docid_publication_id"] == "4185"
@@ -1058,7 +1076,7 @@ def test_enrichment_related_http_surface(admin_client):
             cleanup.close()
 
 
-def test_docid_push_defaults_to_demo_and_stores_publication_id(monkeypatch):
+def test_docid_push_defaults_to_production_off_and_stores_publication_id(monkeypatch):
     from types import SimpleNamespace
 
     from uraas.services import docid_client as dc
@@ -1067,18 +1085,24 @@ def test_docid_push_defaults_to_demo_and_stores_publication_id(monkeypatch):
         related_by_source_id,
     )
 
-    assert dc.DEFAULT_BASE_URL == "https://docid-demo.africapidalliance.org/api/v1"
-    assert config.ENABLE_DOCID_PUSH is True
-    assert config.DOCID_API_URL == "https://docid-demo.africapidalliance.org/api/v1"
+    assert dc.DEFAULT_BASE_URL == "https://docid-core.africapidalliance.org/api/v1"
+    assert config.ENABLE_DOCID_PUSH is False
+    assert config.DOCID_API_URL == "https://docid-core.africapidalliance.org/api/v1"
+    assert (
+        config.DOCID_INGEST_API_URL == "https://docid-core.africapidalliance.org/api/v1"
+    )
+    assert config.DOCID_SOURCE_LABEL == "DOCiD (production)"
 
     monkeypatch.setattr(dc.config, "DOCID_EMAIL", "test@unilag.edu.ng")
     monkeypatch.setattr(dc.config, "DOCID_PASSWORD", "test-pass")
     monkeypatch.setattr(
-        dc.config, "DOCID_API_URL", "https://docid-demo.africapidalliance.org/api/v1"
+        dc.config,
+        "DOCID_API_URL",
+        "https://docid-core.africapidalliance.org/api/v1",
     )
 
     client = dc.DocIDClient()
-    assert client.base == "https://docid-demo.africapidalliance.org/api/v1"
+    assert client.base == "https://docid-core.africapidalliance.org/api/v1"
     client.access_token = "fake-jwt"
     client.user_id = 42
 

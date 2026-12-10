@@ -43,11 +43,10 @@ class Config:
         "yes",
         "on",
     }
-    # Push-to-DOCiD after each crawl. Defaults ON targeting docid-demo so
-    # newly crawled strong-affiliation Special Collections papers are
-    # registered automatically (still cleanly no-ops if DOCID_EMAIL /
-    # DOCID_PASSWORD are unset; set URAAS_ENABLE_DOCID_PUSH=0 to disable).
-    ENABLE_DOCID_PUSH = os.getenv("URAAS_ENABLE_DOCID_PUSH", "true").lower() in {
+    # Push-to-DOCiD after each crawl. Defaults OFF on production (docid-core)
+    # so crawls do not automatically publish live records unless explicitly
+    # opted in via URAAS_ENABLE_DOCID_PUSH=1.
+    ENABLE_DOCID_PUSH = os.getenv("URAAS_ENABLE_DOCID_PUSH", "false").lower() in {
         "1",
         "true",
         "yes",
@@ -139,16 +138,16 @@ class Config:
     # Leave blank to skip auto-deposit; set to a collection UUID to enable it.
     DSPACE_COLLECTION_UUID = os.getenv("DSPACE_COLLECTION_UUID", "")
 
-    # -- Africa PID Alliance DOCiD™ platform (docid-demo by default) ---------
+    # -- Africa PID Alliance DOCiD™ platform (docid-core production by default)
     # Real registration API - distinct from uraas.utils.docid_generator, which
     # is a purely local placeholder hash used until real credentials exist.
-    # Defaults to the docid-demo API (matching DOCID_INGEST_API_URL); override
-    # DOCID_API_URL explicitly to target production
-    # (https://docid.africapidalliance.org/api or
-    # https://docid-core.africapidalliance.org/api/v1). Leave EMAIL/PASSWORD
-    # blank to keep registration disabled.
+    # Defaults to production (docid-core, matching DOCID_INGEST_API_URL);
+    # override DOCID_API_URL explicitly to target demo
+    # (https://docid-demo.africapidalliance.org/api/v1) or the web proxy
+    # (https://docid.africapidalliance.org/api). Leave EMAIL/PASSWORD blank or
+    # URAAS_ENABLE_DOCID_PUSH=false to keep auto-push disabled.
     DOCID_API_URL = os.getenv(
-        "DOCID_API_URL", "https://docid-demo.africapidalliance.org/api/v1"
+        "DOCID_API_URL", "https://docid-core.africapidalliance.org/api/v1"
     ).rstrip("/")
     DOCID_EMAIL = os.getenv("DOCID_EMAIL", "")
     DOCID_PASSWORD = os.getenv("DOCID_PASSWORD", "")
@@ -159,19 +158,20 @@ class Config:
     # analytics, keyword and citation services can run over DOCiD's corpus
     # instead of only the local crawl.
     #
-    # Demo instance (2026-09, credentials supplied by Africa PID Alliance):
+    # Production (default):
+    #   https://docid-core.africapidalliance.org/api/v1
+    # Demo:
     #   https://docid-demo.africapidalliance.org/api/v1
-    # Production is the same API shape on docid-core.africapidalliance.org.
-    # Reads are unauthenticated on both - confirmed live against demo.
+    # Reads are unauthenticated on both.
     DOCID_INGEST_API_URL = os.getenv(
-        "DOCID_INGEST_API_URL", "https://docid-demo.africapidalliance.org/api/v1"
+        "DOCID_INGEST_API_URL", "https://docid-core.africapidalliance.org/api/v1"
     ).rstrip("/")
 
     # Stamped onto every ingested record's source_repository, so DOCiD records
     # are always distinguishable from the local crawl and from each other's
     # environments. Changing it makes previously ingested records look like a
     # different source, so it is part of the record identity, not cosmetic.
-    DOCID_SOURCE_LABEL = os.getenv("DOCID_SOURCE_LABEL", "DOCiD (demo)")
+    DOCID_SOURCE_LABEL = os.getenv("DOCID_SOURCE_LABEL", "DOCiD (production)")
 
     # Records per list page. 1000 is accepted (verified live) and costs about
     # 5.7s; the per-record detail fetch dominates regardless.
