@@ -869,6 +869,7 @@ SHORT_DOMAIN_TERMS = {
     "api",
     "oai",
     "pid",
+    "oer",
 }
 
 _GENERIC_ENTITY_WORDS = {
@@ -1287,6 +1288,37 @@ STOP_WORDS = {
     "created",
     "held",
     "hard",
+    # Repository / archive boilerplate
+    "staff",
+    "publication",
+    "publications",
+    "copy",
+    "item",
+    "items",
+    "conference",
+    "proceedings",
+    "repository",
+    "thesis",
+    "dissertation",
+    "manuscript",
+    "manuscripts",
+    "document",
+    "documents",
+    "volume",
+    "issue",
+    "edition",
+    "chapter",
+    "page",
+    "pages",
+    # Remaining generic filler & plural demonyms
+    "level",
+    "necessary",
+    "state",
+    "selected",
+    "content",
+    "nigerians",
+    "kenyans",
+    "africans",
 }
 
 # Regex patterns for artifacts to strip before processing

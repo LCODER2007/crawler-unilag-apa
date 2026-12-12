@@ -17,7 +17,7 @@ import math
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import and_, func, or_
 
@@ -302,6 +302,12 @@ def _institution_bucket(institution: Optional[str], ror: Optional[str]) -> str:
     return _INSTITUTION_ALIASES.get(cleaned, cleaned)
 
 
+def _independent_terms(terms: Set[str]) -> Set[str]:
+    """Drop unigrams that are sub-words of a multi-word phrase in `terms`."""
+    phrase_tokens = {tok for t in terms if " " in t for tok in t.split()}
+    return {t for t in terms if " " in t or t not in phrase_tokens}
+
+
 def related_by_keywords(
     item_id: int,
     limit: int = 10,
@@ -345,6 +351,11 @@ def related_by_keywords(
         def _idf(word: str) -> float:
             freq = min(df.get(word, 1), safe_total)
             return math.log((safe_total + 1) / (freq + 1)) + 1.0
+
+        source_indep = _independent_terms(source_words)
+        source_norm_sq = sum(_idf(w) ** 2 for w in source_indep)
+        if source_norm_sq <= 0:
+            return []
 
         ordered_source_words = sorted(source_words, key=lambda w: (-_idf(w), w))
 
@@ -391,28 +402,34 @@ def related_by_keywords(
             words = {w.lower() for w in _split(cand.ai_keywords)}
             if not words:
                 continue
-            shared = source_words & words
-            if not shared:
+            shared_raw = source_words & words
+            if not shared_raw:
+                continue
+            shared_indep = _independent_terms(shared_raw)
+            if not shared_indep:
                 continue
 
-            union = source_words | words
-            union_idf = sum(_idf(w) for w in union)
-            if union_idf <= 0:
+            cand_indep = _independent_terms(words)
+            cand_norm_sq = sum(_idf(w) ** 2 for w in cand_indep)
+            if cand_norm_sq <= 0:
                 continue
-            score = sum(_idf(w) for w in shared) / union_idf
+            score = min(
+                1.0,
+                sum(_idf(w) ** 2 for w in shared_indep)
+                / math.sqrt(source_norm_sq * cand_norm_sq),
+            )
 
-            if len(shared) >= 2:
-                if score < 0.10:
+            if len(shared_indep) >= 2:
+                if score < 0.14:
                     continue
             else:
-                only_term = next(iter(shared))
-                if score < 0.15:
+                only_term = next(iter(shared_indep))
+                if score < 0.16:
                     continue
                 term_df = df.get(only_term, 1)
-                is_specific_unigram = term_df / safe_total <= 0.03 or (
-                    total_docs < 100 and term_df <= 5
-                )
-                if " " not in only_term and not is_specific_unigram:
+                if not (
+                    term_df / safe_total <= 0.02 or (total_docs < 100 and term_df <= 5)
+                ):
                     continue
 
             scored.append(
@@ -426,7 +443,7 @@ def related_by_keywords(
                     "year": (
                         cand.publication_date.year if cand.publication_date else None
                     ),
-                    "shared_keywords": sorted(shared),
+                    "shared_keywords": sorted(shared_indep),
                     "overlap_score": round(score, 4),
                     "_norm_title": cand_norm_title,
                     "_inst_bucket": _institution_bucket(cand.institution, cand.ror),

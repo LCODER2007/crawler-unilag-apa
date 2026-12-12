@@ -413,6 +413,98 @@ def test_related_by_keywords_spreads_across_institutions():
             cleanup.close()
 
 
+def test_extract_keywords_strips_repository_boilerplate():
+    from uraas.utils.ai_classifier import extract_keywords
+
+    words = [
+        r["word"]
+        for r in extract_keywords(
+            "Longitudinal study of mortality predictors in Parkinson disease",
+            (
+                "Staff publications in University repository conference "
+                "proceedings copy items at national level with necessary "
+                "state permission."
+            ),
+            top_n=20,
+        )
+    ]
+    assert "parkinson" in words or "parkinson disease" in words
+    for boilerplate in (
+        "staff",
+        "publications",
+        "staff publications",
+        "level",
+        "necessary",
+        "state",
+        "conference",
+        "copy",
+        "items",
+    ):
+        assert boilerplate not in words
+
+    oer_words = [
+        r["word"]
+        for r in extract_keywords(
+            "OER Training Capacity Building Programme",
+            "Curriculum-aligned OER resources for OECS primary schools.",
+            top_n=15,
+        )
+    ]
+    assert "oer" in oer_words
+
+
+def test_related_by_keywords_collapses_phrase_subwords():
+    from uraas.config import config
+
+    session = SessionLocal()
+    created_ids = []
+    try:
+        src = Item(
+            title="Zzsubword Engineering Curriculum Study",
+            url="https://example.org/synthetic/subword-src",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998830",
+            docid="20.500.14351/testsynth998830",
+            ai_keywords=(
+                "undergraduate, students, undergraduate students, "
+                "entrepreneurship, skills, innovation, engineering, robotics, "
+                "curriculum, pedagogy, technology, startups, incubation"
+            ),
+        )
+        other = Item(
+            title="Zzsubword Dual Protection Medical Study",
+            url="https://example.org/synthetic/subword-other",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998831",
+            docid="20.500.14351/testsynth998831",
+            ai_keywords=(
+                "undergraduate, students, undergraduate students, "
+                "contraception, protection, clinical, sexual, reproductive, "
+                "clinic, epidemiology, screening, counselling, health"
+            ),
+        )
+        session.add_all([src, other])
+        session.commit()
+        created_ids = [src.id, other.id]
+        src_id, other_id = src.id, other.id
+    finally:
+        session.close()
+
+    try:
+        related = ks.related_by_keywords(src_id, limit=10, docid_only=True)
+        assert other_id not in {r["id"] for r in related}
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+            ks.invalidate_keyword_df_cache()
+        finally:
+            cleanup.close()
+
+
 # -- Citation identity helpers ---------------------------------------------
 
 
