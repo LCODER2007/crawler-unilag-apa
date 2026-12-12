@@ -1453,11 +1453,15 @@ def admin_backfill_keywords():
         limit = max(1, min(int(payload.get("limit", 500)), 5000))
     except (TypeError, ValueError):
         limit = 500
+    try:
+        offset = max(0, int(payload.get("offset", 0)))
+    except (TypeError, ValueError):
+        offset = 0
     force = bool(payload.get("force"))
     try:
         from uraas.services.keyword_service import backfill_keywords
 
-        stats = backfill_keywords(limit=limit, force=force)
+        stats = backfill_keywords(limit=limit, force=force, offset=offset)
         analytics_cache.invalidate_all()
         return jsonify({"status": "ok", **stats})
     except Exception as e:

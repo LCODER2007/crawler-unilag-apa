@@ -845,6 +845,47 @@ def classify_au_targets(title: str, abstract: str, dc_subject: str = "") -> List
     return results
 
 
+# High-signal 2-3 character academic/domain acronyms that should not be
+# filtered out by the >= 4 char length threshold.
+SHORT_DOMAIN_TERMS = {
+    "ai",
+    "ml",
+    "nlp",
+    "hiv",
+    "dna",
+    "rna",
+    "gis",
+    "iot",
+    "llm",
+    "ict",
+    "gdp",
+    "sdg",
+    "fdi",
+    "sme",
+    "pcr",
+    "mri",
+    "ecg",
+    "eeg",
+    "api",
+    "oai",
+    "pid",
+}
+
+_GENERIC_ENTITY_WORDS = {
+    "university",
+    "library",
+    "college",
+    "school",
+    "institute",
+    "department",
+    "faculty",
+    "service",
+    "services",
+    "information",
+    "centre",
+    "center",
+}
+
 # -- Comprehensive Stop Words --------------------------------------------------
 # Covers: common English, academic filler, metadata artifacts, XML/JATS tags,
 # geographic terms that are too broad, formatting remnants
@@ -1171,6 +1212,81 @@ STOP_WORDS = {
     "from",
     "have",
     "that",
+    # Discourse, conjunction, and generic boilerplate terms
+    "because",
+    "merely",
+    "rather",
+    "differently",
+    "better",
+    "every",
+    "various",
+    "several",
+    "certain",
+    "including",
+    "four",
+    "five",
+    "three",
+    "sets",
+    "makes",
+    "turn",
+    "turns",
+    "takes",
+    "gives",
+    "uses",
+    "needs",
+    "shows",
+    "shown",
+    "argues",
+    "argue",
+    "argued",
+    "affect",
+    "affects",
+    "affected",
+    "judged",
+    "consume",
+    "becomes",
+    "others",
+    "success",
+    "successful",
+    "institutions",
+    "organizations",
+    "organisations",
+    "systems",
+    "studies",
+    "papers",
+    "articles",
+    "universities",
+    "factors",
+    "effects",
+    "impacts",
+    "aspects",
+    "issues",
+    "areas",
+    "levels",
+    "types",
+    "forms",
+    "parts",
+    "times",
+    "years",
+    "roles",
+    "values",
+    "conditions",
+    "practices",
+    "processes",
+    "approaches",
+    "frameworks",
+    "methods",
+    "models",
+    "projects",
+    "activities",
+    "changes",
+    "copies",
+    "originals",
+    "original",
+    "selection",
+    "created",
+    "held",
+    "hard",
 }
 
 # Regex patterns for artifacts to strip before processing
@@ -1244,9 +1360,12 @@ def sanitize_text(text: Optional[str]) -> Optional[str]:
 
 def _is_valid_word(word: str) -> bool:
     """Return True if the word is a meaningful academic term."""
-    if len(word) < 4:
+    low = word.lower()
+    if low in STOP_WORDS:
         return False
-    if word in STOP_WORDS:
+    if low in SHORT_DOMAIN_TERMS:
+        return True
+    if len(word) < 4:
         return False
     # Reject pure number strings
     if word.isdigit():
@@ -1344,6 +1463,26 @@ def classify_sdgs(title: str, abstract: str, threshold: int = 1) -> List[Dict]:
     return results
 
 
+_CLAUSE_SPLIT_RE = re.compile(r"[,.;:!?()\[\]{}\"/\n\u2013\u2014]+")
+_RAW_TOKEN_RE = re.compile(r"\b[a-zA-Z](?:[a-zA-Z\-]*[a-zA-Z])\b")
+
+
+def _extract_clauses_tokens(raw_text: str) -> List[List[str]]:
+    """Sanitise markup, normalise possessives, and tokenise within clauses."""
+    cleaned = sanitize_text(raw_text) or ""
+    if not cleaned:
+        return []
+    cleaned = cleaned.replace("\u2018", "'").replace("\u2019", "'")
+    cleaned = re.sub(r"'s\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.replace("'", "")
+    clauses = []
+    for clause in _CLAUSE_SPLIT_RE.split(cleaned):
+        tokens = _RAW_TOKEN_RE.findall(clause.lower())
+        if tokens:
+            clauses.append(tokens)
+    return clauses
+
+
 def extract_keywords(
     title: str, abstract: str, top_n: int = 60, all_texts: Optional[List[str]] = None
 ) -> List[Dict]:
@@ -1360,36 +1499,47 @@ def extract_keywords(
     Returns:
         [{word, score, count, type}] sorted by relevance score.
     """
-    raw = f"{title or ''} {abstract or ''}".strip()
-    text = _clean_text(raw)
-    if not text:
+    title_clauses = _extract_clauses_tokens(title or "")
+    abstract_clauses = _extract_clauses_tokens(abstract or "")
+    if not title_clauses and not abstract_clauses:
         return []
 
-    text_lower = text.lower()
-
-    # -- Unigrams --------------------------------------------------------------
-    words = re.findall(r"\b[a-zA-Z][a-zA-Z\-]{3,}\b", text_lower)
-    unigrams = [w for w in words if _is_valid_word(w)]
-
-    # -- Bigrams (two-word phrases) --------------------------------------------
-    bigrams = []
-    for i in range(len(words) - 1):
-        w1, w2 = words[i], words[i + 1]
-        if _is_valid_word(w1) and _is_valid_word(w2):
-            bigram = f"{w1} {w2}"
-            bigrams.append(bigram)
-
-    # -- Trigrams (three-word phrases for compound terms) ---------------------
-    trigrams = []
-    for i in range(len(words) - 2):
-        w1, w2, w3 = words[i], words[i + 1], words[i + 2]
-        if _is_valid_word(w1) and _is_valid_word(w2) and _is_valid_word(w3):
-            trigrams.append(f"{w1} {w2} {w3}")
-
-    # -- Frequency counts ------------------------------------------------------
     term_freq: Dict[str, int] = {}
-    for t in unigrams + bigrams + trigrams:
-        term_freq[t] = term_freq.get(t, 0) + 1
+    trigram_freq: Dict[str, int] = {}
+    title_terms: set = set()
+
+    def _collect(clauses: List[List[str]], is_title: bool) -> None:
+        for tokens in clauses:
+            for i, w1 in enumerate(tokens):
+                if not _is_valid_word(w1):
+                    continue
+                term_freq[w1] = term_freq.get(w1, 0) + 1
+                if is_title:
+                    title_terms.add(w1)
+                if i + 1 < len(tokens):
+                    w2 = tokens[i + 1]
+                    if _is_valid_word(w2):
+                        bigram = f"{w1} {w2}"
+                        term_freq[bigram] = term_freq.get(bigram, 0) + 1
+                        if is_title:
+                            title_terms.add(bigram)
+                        if i + 2 < len(tokens):
+                            w3 = tokens[i + 2]
+                            if _is_valid_word(w3):
+                                trigram = f"{w1} {w2} {w3}"
+                                trigram_freq[trigram] = trigram_freq.get(trigram, 0) + 1
+                                if is_title:
+                                    title_terms.add(trigram)
+
+    _collect(title_clauses, is_title=True)
+    _collect(abstract_clauses, is_title=False)
+
+    for trigram, freq in trigram_freq.items():
+        if freq >= 2 or trigram in title_terms:
+            term_freq[trigram] = freq
+
+    if not term_freq:
+        return []
 
     # -- IDF computation (if corpus provided) ---------------------------------
     idf_scores: Dict[str, float] = {}
@@ -1408,16 +1558,17 @@ def extract_keywords(
         for term in term_freq:
             idf_scores[term] = math.log(term_freq[term] + 2)
 
-    # -- Score = TF * IDF ------------------------------------------------------
+    # -- Score = TF * IDF (with 2x boost for title terms) ----------------------
     total = sum(term_freq.values()) or 1
     scored = []
     for term, freq in term_freq.items():
-        tf = freq / total
+        eff_freq = freq * 2.0 if term in title_terms else float(freq)
+        tf = eff_freq / total
         idf = idf_scores.get(term, 1.0)
         score = round(tf * idf * 100, 3)
-        # Boost multi-word phrases (they're more meaningful)
+        # Modest boost for multi-word phrases without drowning out unigrams
         if " " in term:
-            score *= 1.5 if term.count(" ") == 1 else 2.0
+            score *= 1.2 if term.count(" ") == 1 else 1.3
         scored.append(
             {
                 "word": term,
@@ -1428,8 +1579,10 @@ def extract_keywords(
         )
 
     # -- Add spaCy named entities (boost recognized entities) -----------------
+    raw = f"{title or ''} {abstract or ''}".strip()
+    text = _clean_text(raw)
     nlp = _load_nlp()
-    if _spacy_available and nlp:
+    if _spacy_available and nlp and text:
         try:
             doc = nlp(text[:3000])
             for ent in doc.ents:
@@ -1444,11 +1597,20 @@ def extract_keywords(
                 ):
                     ent_text = ent.text.lower()
                     ent_clean = _clean_text(ent_text)
-                    if len(ent_clean) >= 4 and _is_valid_word(ent_clean.split()[0]):
+                    ent_words = ent_clean.split()
+                    if (
+                        len(ent_clean) >= 4
+                        and ent_words
+                        and _is_valid_word(ent_words[0])
+                        and any(
+                            _is_valid_word(w) and w not in _GENERIC_ENTITY_WORDS
+                            for w in ent_words
+                        )
+                    ):
                         scored.append(
                             {
                                 "word": ent_clean,
-                                "score": 6.0,
+                                "score": 2.5,
                                 "count": 1,
                                 "type": "entity",
                             }

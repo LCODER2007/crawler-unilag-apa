@@ -13,7 +13,11 @@ and which records carry a given keyword.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+import math
+import re
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, func, or_
 
@@ -116,19 +120,88 @@ def get_item_keywords(item_id: int, extract_if_missing: bool = True) -> Dict:
         session.close()
 
 
-def backfill_keywords(limit: int = 500, force: bool = False) -> Dict:
+_KW_DF_TTL_S = 600
+_kw_df_lock = threading.Lock()
+_kw_df_cache: Dict[str, Any] = {
+    "expires_at": 0.0,
+    "item_count": -1,
+    "total_docs": 0,
+    "df": {},
+}
+
+
+def invalidate_keyword_df_cache() -> None:
+    """Clear cached keyword document frequencies after corpus mutations."""
+    with _kw_df_lock:
+        _kw_df_cache["expires_at"] = 0.0
+        _kw_df_cache["item_count"] = -1
+        _kw_df_cache["total_docs"] = 0
+        _kw_df_cache["df"] = {}
+
+
+def _get_keyword_df(session) -> Tuple[int, Dict[str, int]]:
+    """Return (total_docs_with_keywords, {keyword: doc_freq}), cached briefly."""
+    now = time.monotonic()
+    item_count = session.query(func.count(Item.id)).scalar() or 0
+    with _kw_df_lock:
+        if (
+            _kw_df_cache["expires_at"] > now
+            and _kw_df_cache["item_count"] == item_count
+        ):
+            return _kw_df_cache["total_docs"], _kw_df_cache["df"]
+
+    rows = (
+        session.query(Item.ai_keywords)
+        .filter(Item.ai_keywords.isnot(None), Item.ai_keywords != "")
+        .all()
+    )
+    df: Dict[str, int] = {}
+    for (raw_kw,) in rows:
+        for w in {part.lower() for part in _split(raw_kw)}:
+            df[w] = df.get(w, 0) + 1
+    total_docs = len(rows)
+
+    with _kw_df_lock:
+        _kw_df_cache["expires_at"] = time.monotonic() + _KW_DF_TTL_S
+        _kw_df_cache["item_count"] = item_count
+        _kw_df_cache["total_docs"] = total_docs
+        _kw_df_cache["df"] = df
+    return total_docs, df
+
+
+def _normalize_title(title: Optional[str]) -> str:
+    """Normalise a record title for duplicate detection."""
+    raw = (title or "").strip().lower()
+    if not raw:
+        return ""
+    norm = " ".join(re.sub(r"[^\w\s]", "", raw).split())
+    if not norm or norm == "untitled":
+        return ""
+    return norm
+
+
+def backfill_keywords(limit: int = 500, force: bool = False, offset: int = 0) -> Dict:
     """Fill ai_keywords for records that have none.
 
     `force` re-extracts records that already have keywords, which is only
     worth doing after a change to the extractor itself.
     """
     session = SessionLocal()
-    stats = {"scanned": 0, "updated": 0, "no_text": 0, "skipped": 0}
+    safe_offset = max(0, int(offset or 0))
+    stats: Dict[str, Any] = {
+        "scanned": 0,
+        "updated": 0,
+        "no_text": 0,
+        "skipped": 0,
+        "offset": safe_offset,
+        "total": 0,
+    }
     try:
-        q = session.query(Item)
+        q = session.query(Item).order_by(Item.id.asc())
         if not force:
             q = q.filter(or_(Item.ai_keywords.is_(None), Item.ai_keywords == ""))
-        items = q.limit(limit).all()
+        stats["total"] = q.count()
+        items = q.offset(safe_offset).limit(limit).all()
 
         for item in items:
             stats["scanned"] += 1
@@ -144,6 +217,7 @@ def backfill_keywords(limit: int = 500, force: bool = False) -> Dict:
 
         if stats["updated"]:
             session.commit()
+            invalidate_keyword_df_cache()
         logger.info("keyword backfill: %s", stats)
         return stats
     except Exception as exc:
@@ -221,9 +295,8 @@ def related_by_keywords(
 
     Deliberately a keyword overlap, not a citation-graph neighbourhood - the
     two answer different questions, and the citation graph is served by
-    uraas.services.citation_tracker. Scored by Jaccard overlap so a record
-    carrying 40 keywords cannot outrank a tight thematic match on volume
-    alone.
+    uraas.services.citation_tracker. Scored by IDF-weighted Jaccard overlap
+    with precision floors and duplicate-title suppression.
     """
     session = SessionLocal()
     try:
@@ -237,6 +310,7 @@ def related_by_keywords(
                 item.ai_keywords = SEPARATOR.join(extracted)
                 try:
                     session.commit()
+                    invalidate_keyword_df_cache()
                 except Exception as exc:
                     session.rollback()
                     logger.error(
@@ -248,11 +322,20 @@ def related_by_keywords(
         if not source_words:
             return []
 
+        total_docs, df = _get_keyword_df(session)
+        safe_total = max(total_docs, 1)
+
+        def _idf(word: str) -> float:
+            freq = min(df.get(word, 1), safe_total)
+            return math.log((safe_total + 1) / (freq + 1)) + 1.0
+
+        ordered_source_words = sorted(source_words, key=lambda w: (-_idf(w), w))
+
         # Narrow the scan to records sharing at least one keyword rather than
         # loading the whole table. Project only the columns needed to score and
         # format results so we can safely scan the full DOCiD corpus without
         # truncating at 500 rows.
-        clauses = [Item.ai_keywords.ilike(f"%{w}%") for w in list(source_words)[:20]]
+        clauses = [Item.ai_keywords.ilike(f"%{w}%") for w in ordered_source_words[:20]]
         q = session.query(
             Item.id,
             Item.title,
@@ -277,15 +360,42 @@ def related_by_keywords(
             )
         candidates = q.limit(10000).all()
 
+        source_norm_title = _normalize_title(item.title)
         scored = []
         for cand in candidates:
+            cand_norm_title = _normalize_title(cand.title)
+            if not cand_norm_title:
+                continue
+            if source_norm_title and cand_norm_title == source_norm_title:
+                continue
+
             words = {w.lower() for w in _split(cand.ai_keywords)}
             if not words:
                 continue
             shared = source_words & words
             if not shared:
                 continue
-            score = len(shared) / len(source_words | words)
+
+            union = source_words | words
+            union_idf = sum(_idf(w) for w in union)
+            if union_idf <= 0:
+                continue
+            score = sum(_idf(w) for w in shared) / union_idf
+
+            if len(shared) >= 2:
+                if score < 0.10:
+                    continue
+            else:
+                only_term = next(iter(shared))
+                if score < 0.15:
+                    continue
+                term_df = df.get(only_term, 1)
+                is_specific_unigram = term_df / safe_total <= 0.03 or (
+                    total_docs < 100 and term_df <= 5
+                )
+                if " " not in only_term and not is_specific_unigram:
+                    continue
+
             scored.append(
                 {
                     "id": cand.id,
@@ -298,10 +408,24 @@ def related_by_keywords(
                     ),
                     "shared_keywords": sorted(shared),
                     "overlap_score": round(score, 4),
+                    "_norm_title": cand_norm_title,
                 }
             )
-        scored.sort(key=lambda r: -r["overlap_score"])
-        return scored[:limit]
+        scored.sort(
+            key=lambda r: (-r["overlap_score"], -len(r["shared_keywords"]), r["id"])
+        )
+
+        deduped = []
+        seen_titles = set()
+        for entry in scored:
+            norm_title = entry.pop("_norm_title")
+            if norm_title in seen_titles:
+                continue
+            seen_titles.add(norm_title)
+            deduped.append(entry)
+            if len(deduped) >= limit:
+                break
+        return deduped
     except Exception as exc:
         logger.error("related_by_keywords(%s): %s", item_id, exc)
         return []

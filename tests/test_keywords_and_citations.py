@@ -130,9 +130,182 @@ def test_related_by_keywords_excludes_self():
 
 def test_backfill_keywords_is_a_no_op_when_nothing_is_missing():
     stats = ks.backfill_keywords(limit=1)
-    for field in ("scanned", "updated", "no_text", "skipped"):
+    for field in ("scanned", "updated", "no_text", "skipped", "offset", "total"):
         assert field in stats
     assert stats["updated"] <= stats["scanned"]
+
+
+def test_extract_keywords_preserves_ai_and_avoids_junk_trigrams():
+    from uraas.utils.ai_classifier import extract_keywords
+
+    title = "From spectators to shapers: Africa’s AI Imperative"
+    abstract = (
+        "AI will affect Africa differently because its languages, markets, "
+        "institutions and priorities are different. This article argues that "
+        "Africa should shape AI rather than merely consume it. It sets out "
+        "four pillars: well-governed, harmonised African data; problem-led "
+        "tools; institutions and procurement that turn research into lasting "
+        "products; and shared regional infrastructure. Success should be judged "
+        "by local capability, better public services, community control over "
+        "data, and value retained in Africa."
+    )
+    words = [r["word"] for r in extract_keywords(title, abstract, top_n=15)]
+    assert "ai" in words
+    for junk in (
+        "differently because languages",
+        "merely consume sets",
+        "consume sets four",
+        "success",
+        "institutions",
+    ):
+        assert junk not in words
+
+
+def test_related_by_keywords_rejects_single_generic_word_hallucinations():
+    from uraas.config import config
+
+    session = SessionLocal()
+    created_ids = []
+    try:
+        src = Item(
+            title="Zzregression Africa AI Imperative Synthetic",
+            url="https://example.org/synthetic/kw-hallucination-src",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998801",
+            docid="20.500.14351/testsynth998801",
+            ai_keywords="zzuniquecapability, shared, public services, community control",
+        )
+        # Candidate shares only 'shared' against a long unrelated keyword list -> score < 0.15
+        unrelated = Item(
+            title="Zzregression Unrelated Cancer Consortium Synthetic",
+            url="https://example.org/synthetic/kw-hallucination-rel",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998802",
+            docid="20.500.14351/testsynth998802",
+            ai_keywords=(
+                "shared, pathology, oncology, biopsy, histology, chemotherapy, "
+                "radiology, consortium, prognosis, clinical oncology"
+            ),
+        )
+        session.add_all([src, unrelated])
+        session.commit()
+        created_ids = [src.id, unrelated.id]
+        src_id, unrelated_id = src.id, unrelated.id
+    finally:
+        session.close()
+
+    try:
+        related = ks.related_by_keywords(src_id, limit=10, docid_only=True)
+        assert unrelated_id not in {r["id"] for r in related}
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+            ks.invalidate_keyword_df_cache()
+        finally:
+            cleanup.close()
+
+
+def test_related_by_keywords_deduplicates_same_and_repeated_titles():
+    from uraas.config import config
+
+    session = SessionLocal()
+    created_ids = []
+    kw = (
+        "zzalbertoates, music library, stellenbosch, "
+        "hard copy collection, domus archive"
+    )
+    try:
+        src = Item(
+            title="Gainsborough's Duchess",
+            url="https://example.org/synthetic/coates-src",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998810",
+            docid="20.500.14351/testsynth998810",
+            ai_keywords=kw,
+        )
+        dup1 = Item(
+            title="Gainsborough's Duchess",
+            url="https://example.org/synthetic/coates-dup1",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998811",
+            docid="20.500.14351/testsynth998811",
+            ai_keywords=kw,
+        )
+        dup2 = Item(
+            title="  gainsboroughs duchess!  ",
+            url="https://example.org/synthetic/coates-dup2",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998812",
+            docid="20.500.14351/testsynth998812",
+            ai_keywords=kw,
+        )
+        tafel_a = Item(
+            title="Tafelberg se kleed",
+            url="https://example.org/synthetic/coates-tafel-a",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998813",
+            docid="20.500.14351/testsynth998813",
+            ai_keywords=kw,
+        )
+        tafel_b = Item(
+            title="Tafelberg se kleed",
+            url="https://example.org/synthetic/coates-tafel-b",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998814",
+            docid="20.500.14351/testsynth998814",
+            ai_keywords=kw,
+        )
+        vanhunks = Item(
+            title="Van Hunks and the devil",
+            url="https://example.org/synthetic/coates-vh",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998815",
+            docid="20.500.14351/testsynth998815",
+            ai_keywords=kw,
+        )
+        session.add_all([src, dup1, dup2, tafel_a, tafel_b, vanhunks])
+        session.commit()
+        created_ids = [
+            src.id,
+            dup1.id,
+            dup2.id,
+            tafel_a.id,
+            tafel_b.id,
+            vanhunks.id,
+        ]
+        src_id = src.id
+    finally:
+        session.close()
+
+    try:
+        related = ks.related_by_keywords(src_id, limit=10, docid_only=True)
+        titles = [r["title"] for r in related]
+        assert all("gainsborough" not in (t or "").lower() for t in titles)
+        assert titles.count("Tafelberg se kleed") == 1
+        assert "Van Hunks and the devil" in titles
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+            ks.invalidate_keyword_df_cache()
+        finally:
+            cleanup.close()
+
+
+def test_backfill_keywords_supports_offset_pagination():
+    s0 = ks.backfill_keywords(limit=1, force=True, offset=0)
+    s1 = ks.backfill_keywords(limit=1, force=True, offset=1)
+    assert s0["offset"] == 0
+    assert s1["offset"] == 1
+    assert s0["total"] >= 0
+    assert s0["total"] == s1["total"]
 
 
 # -- Citation identity helpers ---------------------------------------------
