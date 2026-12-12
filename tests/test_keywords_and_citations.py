@@ -308,6 +308,111 @@ def test_backfill_keywords_supports_offset_pagination():
     assert s0["total"] == s1["total"]
 
 
+def test_related_by_keywords_spreads_across_institutions():
+    from uraas.config import config
+
+    session = SessionLocal()
+    created_ids = []
+    core_kw = "zzcrossinst, renewable energy, solar microgrid, rural electrification"
+    try:
+        src = Item(
+            title="Zzcrossinst UNILAG Solar Microgrid Source",
+            url="https://example.org/synthetic/crossinst-src",
+            institution="University of Lagos",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998820",
+            docid="20.500.14351/testsynth998820",
+            ai_keywords=f"{core_kw}, lagos power",
+        )
+        unilag_1 = Item(
+            title="Zzcrossinst UNILAG Paper One",
+            url="https://example.org/synthetic/crossinst-u1",
+            institution="University of Lagos",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998821",
+            docid="20.500.14351/testsynth998821",
+            ai_keywords=f"{core_kw}, lagos power",
+        )
+        unilag_2 = Item(
+            title="Zzcrossinst UNILAG Paper Two",
+            url="https://example.org/synthetic/crossinst-u2",
+            institution="UNILAG",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998822",
+            docid="20.500.14351/testsynth998822",
+            ai_keywords=f"{core_kw}, lagos power",
+        )
+        unilag_3 = Item(
+            title="Zzcrossinst UNILAG Paper Three",
+            url="https://example.org/synthetic/crossinst-u3",
+            institution="University of Lagos (UNILAG)",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998823",
+            docid="20.500.14351/testsynth998823",
+            ai_keywords=f"{core_kw}, lagos power",
+        )
+        unilag_4 = Item(
+            title="Zzcrossinst UNILAG Paper Four",
+            url="https://example.org/synthetic/crossinst-u4",
+            institution="University of Lagos",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998824",
+            docid="20.500.14351/testsynth998824",
+            ai_keywords=f"{core_kw}, lagos power",
+        )
+        uon = Item(
+            title="Zzcrossinst Nairobi Microgrid Paper",
+            url="https://example.org/synthetic/crossinst-uon",
+            institution="University of Nairobi",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998825",
+            docid="20.500.14351/testsynth998825",
+            ai_keywords=f"{core_kw}, kenya grid, east africa",
+        )
+        cairo = Item(
+            title="Zzcrossinst Cairo Energy Paper",
+            url="https://example.org/synthetic/crossinst-cairo",
+            institution="Cairo University",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="998826",
+            docid="20.500.14351/testsynth998826",
+            ai_keywords=f"{core_kw}, nile delta, solar photovoltaic",
+        )
+        session.add_all([src, unilag_1, unilag_2, unilag_3, unilag_4, uon, cairo])
+        session.commit()
+        created_ids = [
+            src.id,
+            unilag_1.id,
+            unilag_2.id,
+            unilag_3.id,
+            unilag_4.id,
+            uon.id,
+            cairo.id,
+        ]
+        src_id = src.id
+    finally:
+        session.close()
+
+    try:
+        related = ks.related_by_keywords(src_id, limit=4, docid_only=True)
+        insts = {r["institution"] for r in related}
+        assert len(related) == 4
+        assert "University of Nairobi" in insts
+        assert "Cairo University" in insts
+        scores = [r["overlap_score"] for r in related]
+        assert scores == sorted(scores, reverse=True)
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+            ks.invalidate_keyword_df_cache()
+        finally:
+            cleanup.close()
+
+
 # -- Citation identity helpers ---------------------------------------------
 
 

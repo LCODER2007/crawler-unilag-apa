@@ -285,6 +285,23 @@ def _docid_publication_id(item: Any) -> Optional[str]:
     return None
 
 
+_INSTITUTION_ALIASES = {
+    "unilag": "university of lagos",
+    "uon": "university of nairobi",
+}
+
+
+def _institution_bucket(institution: Optional[str], ror: Optional[str]) -> str:
+    """Normalise an item's repository/institution into a grouping key."""
+    if ror and ror.strip():
+        return ror.strip().lower()
+    raw = (institution or "").strip().lower()
+    if not raw:
+        return ""
+    cleaned = " ".join(re.sub(r"\s*\([^)]*\)\s*", " ", raw).split())
+    return _INSTITUTION_ALIASES.get(cleaned, cleaned)
+
+
 def related_by_keywords(
     item_id: int,
     limit: int = 10,
@@ -341,6 +358,8 @@ def related_by_keywords(
             Item.title,
             Item.doi,
             Item.docid,
+            Item.institution,
+            Item.ror,
             Item.source_repository,
             Item.source_record_id,
             Item.docid_publication_id,
@@ -402,6 +421,7 @@ def related_by_keywords(
                     "docid_publication_id": _docid_publication_id(cand),
                     "docid": cand.docid or "",
                     "title": cand.title,
+                    "institution": cand.institution or "",
                     "doi": cand.doi or "",
                     "year": (
                         cand.publication_date.year if cand.publication_date else None
@@ -409,23 +429,52 @@ def related_by_keywords(
                     "shared_keywords": sorted(shared),
                     "overlap_score": round(score, 4),
                     "_norm_title": cand_norm_title,
+                    "_inst_bucket": _institution_bucket(cand.institution, cand.ror),
                 }
             )
         scored.sort(
             key=lambda r: (-r["overlap_score"], -len(r["shared_keywords"]), r["id"])
         )
 
-        deduped = []
+        deduped_all = []
         seen_titles = set()
         for entry in scored:
             norm_title = entry.pop("_norm_title")
             if norm_title in seen_titles:
                 continue
             seen_titles.add(norm_title)
-            deduped.append(entry)
-            if len(deduped) >= limit:
+            deduped_all.append(entry)
+
+        buckets: Dict[str, List[Dict]] = {}
+        for entry in deduped_all:
+            bkey = entry.get("_inst_bucket", "")
+            buckets.setdefault(bkey, []).append(entry)
+
+        bucket_keys = sorted(
+            buckets.keys(),
+            key=lambda k: (-buckets[k][0]["overlap_score"], buckets[k][0]["id"]),
+        )
+        selected: List[Dict] = []
+        round_idx = 0
+        while len(selected) < limit:
+            picked_any = False
+            for bkey in bucket_keys:
+                blist = buckets[bkey]
+                if round_idx < len(blist):
+                    entry = blist[round_idx]
+                    entry.pop("_inst_bucket", None)
+                    selected.append(entry)
+                    picked_any = True
+                    if len(selected) >= limit:
+                        break
+            if not picked_any:
                 break
-        return deduped
+            round_idx += 1
+
+        selected.sort(
+            key=lambda r: (-r["overlap_score"], -len(r["shared_keywords"]), r["id"])
+        )
+        return selected
     except Exception as exc:
         logger.error("related_by_keywords(%s): %s", item_id, exc)
         return []
