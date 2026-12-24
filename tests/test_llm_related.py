@@ -314,3 +314,154 @@ def test_admin_docid_related_discover_requires_admin(viewer_client):
         json={"publication_ids": ["6836"], "limit": 5},
     )
     assert resp.status_code == 403
+
+
+def test_select_balanced_preserves_in_docid_alongside_external():
+    entries = [
+        {"id": i, "in_docid": False, "relevance_score": 0.95 - (i * 0.01)}
+        for i in range(6)
+    ] + [
+        {"id": 100, "in_docid": True, "relevance_score": 0.80},
+        {"id": 101, "in_docid": True, "relevance_score": 0.75},
+    ]
+    selected = lrs._select_balanced(entries, limit=6)
+    assert len(selected) == 6
+    assert {e["id"] for e in selected if e["in_docid"]} == {100, 101}
+    assert {e["id"] for e in selected if not e["in_docid"]} == {0, 1, 2, 3}
+    scores = [e["relevance_score"] for e in selected]
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_fetch_local_docid_candidates_includes_small_owner_companion(monkeypatch):
+    init_db()
+    session = SessionLocal()
+    created_ids = []
+    small_owner = "ZZTEST SMALL OWNER OGWANG"
+    large_owner = "ZZTEST LARGE INST UNIV"
+    try:
+        a = Item(
+            title="Zztest COVIDEX",
+            abstract="Short proprietary product note alpha.",
+            url="https://example.org/synthetic/small-owner-a",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="888001",
+            docid="20.500.14351/testsmall001",
+            institution=small_owner,
+            ai_keywords="covidex, viral",
+        )
+        b = Item(
+            title="Zztest Botanical Pharmacology Summary",
+            abstract="Laboratory assays of plant extracts.",
+            url="https://example.org/synthetic/small-owner-b",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="888002",
+            docid="20.500.14351/testsmall002",
+            institution=small_owner,
+            ai_keywords="botanical, pharmacology",
+        )
+        large_items = [
+            Item(
+                title=f"Zztest Large Inst Paper {i}",
+                abstract="Unrelated large institution work.",
+                url=f"https://example.org/synthetic/large-owner-{i}",
+                source_repository=config.DOCID_SOURCE_LABEL,
+                source_record_id=f"8881{i:02d}",
+                docid=f"20.500.14351/testlarge{i:02d}",
+                institution=large_owner,
+                ai_keywords=f"unique_kw_{i}",
+            )
+            for i in range(17)
+        ]
+        session.add_all([a, b, *large_items])
+        session.commit()
+        a_id, b_id = a.id, b.id
+        large_first_id = large_items[0].id
+        created_ids = [a_id, b_id, *[x.id for x in large_items]]
+    finally:
+        session.close()
+
+    from uraas.services import keyword_service
+
+    monkeypatch.setattr(
+        keyword_service, "related_by_keywords", lambda *args, **kwargs: []
+    )
+
+    try:
+        small_hits = lrs._fetch_local_docid_candidates(
+            a_id, source_label=config.DOCID_SOURCE_LABEL
+        )
+        assert [c["existing_item_id"] for c in small_hits] == [b_id]
+        assert small_hits[0]["in_docid"] is True
+        assert small_hits[0]["docid_publication_id"] == "888002"
+
+        large_hits = lrs._fetch_local_docid_candidates(
+            large_first_id, source_label=config.DOCID_SOURCE_LABEL
+        )
+        assert large_hits == []
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+        finally:
+            cleanup.close()
+
+
+def test_fetch_local_query_docid_candidates_matches_query_tokens():
+    init_db()
+    session = SessionLocal()
+    created_ids = []
+    try:
+        src = Item(
+            title="Zztestq COVIDEX",
+            abstract="Approved herbal product in Uganda.",
+            url="https://example.org/synthetic/query-src-1",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="887001",
+            docid="20.500.14351/testq001",
+            institution="ZZTEST Q OWNER",
+        )
+        docid_match = Item(
+            title="Zztestq Herbal Extracts Evaluation",
+            abstract="Medicinal herb studies conducted in Uganda.",
+            url="https://example.org/synthetic/query-docid-match",
+            source_repository=config.DOCID_SOURCE_LABEL,
+            source_record_id="887002",
+            docid="20.500.14351/testq002",
+            institution="University of Nairobi",
+        )
+        non_docid_match = Item(
+            title="Zztestq Herbal Medicine in Uganda Non-DOCiD",
+            abstract="Should be ignored because not in DOCiD.",
+            url="https://example.org/synthetic/query-nondocid",
+            source_repository="OpenAlex (Related Discovery)",
+            source_record_id="W887003",
+            institution="Other University",
+        )
+        session.add_all([src, docid_match, non_docid_match])
+        session.commit()
+        src_id, match_id = src.id, docid_match.id
+        created_ids = [src_id, match_id, non_docid_match.id]
+    finally:
+        session.close()
+
+    try:
+        hits = lrs._fetch_local_query_docid_candidates(
+            src_id,
+            ["COVIDEX herbal medicine Uganda"],
+            source_label=config.DOCID_SOURCE_LABEL,
+        )
+        assert [c["existing_item_id"] for c in hits] == [match_id]
+        assert hits[0]["in_docid"] is True
+        assert hits[0]["docid_publication_id"] == "887002"
+    finally:
+        cleanup = SessionLocal()
+        try:
+            cleanup.query(Item).filter(Item.id.in_(created_ids)).delete(
+                synchronize_session=False
+            )
+            cleanup.commit()
+        finally:
+            cleanup.close()

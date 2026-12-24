@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 import requests
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from uraas.config import config
 from uraas.database import (
@@ -559,12 +559,18 @@ def _generate_search_queries(
     """Ask the fast Groq model for 2 scholarly search queries or sparse-archive flag."""
     system_prompt = (
         "You help discover genuinely related scholarly papers online. "
-        "Given a primary record, decide whether it is a sparse archival/heritage item "
-        "(e.g. a scanned letter, music manuscript, short note, programme, or boilerplate "
-        "library digitization description without substantive research context). "
+        "Given a primary record, decide whether it is a sparse archival/heritage scan "
+        "(e.g. a scanned letter, music manuscript/score, programme, photograph, or boilerplate "
+        "library digitization blurb such as 'Digital copies were created from...' with NO "
+        "substantive scientific, medical, technical, policy, or research-product context). "
+        "IMPORTANT: Scientific outputs, drugs/herbal medicines, patents, datasets, software, "
+        "and innovations with a descriptive abstract are NOT sparse archival items—even if "
+        "their title is only 1-3 words (e.g. a product or drug name). "
         'Return JSON: {"is_sparse_archive": boolean, "queries": [string, ...]}. '
         "If is_sparse_archive is true, set queries to []. Otherwise return 1-2 concise "
-        "academic search queries (3-7 words each) capturing its core topic and geography."
+        "academic search queries (3-7 words each) capturing the exact product/topic name, "
+        "domain, and geography/author context so online search finds papers citing, "
+        "evaluating, or mentioning it."
     )
     user_prompt = json.dumps(
         {
@@ -679,6 +685,75 @@ def _fetch_online_search_candidates(queries: List[str]) -> List[Dict[str, Any]]:
     return out
 
 
+_QUERY_STOPWORDS = {
+    "study",
+    "studies",
+    "research",
+    "paper",
+    "papers",
+    "review",
+    "analysis",
+    "using",
+    "based",
+    "africa",
+    "african",
+    "from",
+    "with",
+    "about",
+    "into",
+    "over",
+    "under",
+    "among",
+    "between",
+    "during",
+    "through",
+    "treatment",
+    "effect",
+    "effects",
+    "model",
+    "models",
+    "system",
+    "systems",
+    "development",
+}
+
+
+def _local_item_to_candidate(
+    row: Item,
+    year: Optional[int] = None,
+    shared_keywords: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    resolved_year = (
+        year
+        if year is not None
+        else (row.publication_date.year if row.publication_date else None)
+    )
+    return {
+        "signal": "local_docid",
+        "discovery_source": "DOCiD Corpus",
+        "openalex_id": short_openalex_id(row.openalex_id) or None,
+        "doi": normalise_doi(row.doi) or None,
+        "title": row.title or "",
+        "abstract": row.abstract or "",
+        "year": resolved_year,
+        "authors": [
+            {"name": a.name, "orcid": a.orcid, "affiliation": None}
+            for a in row.authors[:8]
+        ],
+        "institution": row.institution or "",
+        "ror": row.ror,
+        "url": row.url or "",
+        "pdf_url": row.pdf_url,
+        "cited_by_count": int(row.cited_by_count or 0),
+        "is_oa": "openaccess" in (row.dc_rights or "").lower(),
+        "in_docid": True,
+        "docid_publication_id": _docid_publication_id(row),
+        "docid": row.docid or "",
+        "existing_item_id": row.id,
+        "shared_keywords": shared_keywords or [],
+    }
+
+
 def _fetch_local_docid_candidates(
     item_id: int, source_label: Optional[str] = None
 ) -> List[Dict[str, Any]]:
@@ -688,45 +763,121 @@ def _fetch_local_docid_candidates(
     kw_hits = related_by_keywords(
         item_id, limit=10, source_label=source_label, docid_only=True
     )
-    if not kw_hits:
-        return []
-    ids = [h["id"] for h in kw_hits if h.get("id")]
     session = SessionLocal()
     try:
-        rows = session.query(Item).filter(Item.id.in_(ids)).all()
-        by_id = {r.id: r for r in rows}
         out: List[Dict[str, Any]] = []
-        for h in kw_hits:
-            row = by_id.get(h["id"])
-            if not row:
-                continue
-            out.append(
-                {
-                    "signal": "local_docid",
-                    "discovery_source": "DOCiD Corpus",
-                    "openalex_id": short_openalex_id(row.openalex_id) or None,
-                    "doi": normalise_doi(row.doi) or None,
-                    "title": row.title or "",
-                    "abstract": row.abstract or "",
-                    "year": h.get("year"),
-                    "authors": [
-                        {"name": a.name, "orcid": a.orcid, "affiliation": None}
-                        for a in row.authors[:8]
-                    ],
-                    "institution": row.institution or "",
-                    "ror": row.ror,
-                    "url": row.url or "",
-                    "pdf_url": row.pdf_url,
-                    "cited_by_count": int(row.cited_by_count or 0),
-                    "is_oa": "openaccess" in (row.dc_rights or "").lower(),
-                    "in_docid": True,
-                    "docid_publication_id": _docid_publication_id(row),
-                    "docid": row.docid or "",
-                    "existing_item_id": row.id,
-                    "shared_keywords": h.get("shared_keywords") or [],
-                }
+        seen_ids: Set[int] = {item_id}
+
+        ids = [h["id"] for h in kw_hits if h.get("id")]
+        if ids:
+            rows = session.query(Item).filter(Item.id.in_(ids)).all()
+            by_id = {r.id: r for r in rows}
+            for h in kw_hits:
+                row = by_id.get(h["id"])
+                if not row or row.id in seen_ids:
+                    continue
+                seen_ids.add(row.id)
+                out.append(
+                    _local_item_to_candidate(
+                        row,
+                        year=h.get("year"),
+                        shared_keywords=h.get("shared_keywords") or [],
+                    )
+                )
+
+        # Surface companion DOCiD items for small owners / individual researchers
+        source_row = session.query(Item).filter_by(id=item_id).first()
+        owner_inst = (source_row.institution or "").strip() if source_row else ""
+        if owner_inst:
+            owner_count = (
+                session.query(func.count(Item.id))
+                .filter(Item.institution == owner_inst)
+                .scalar()
+                or 0
             )
+            if owner_count <= 15:
+                q = session.query(Item).filter(
+                    Item.institution == owner_inst,
+                    Item.id != item_id,
+                    or_(
+                        Item.docid_publication_id.isnot(None),
+                        Item.source_repository.ilike("DOCiD%"),
+                    ),
+                )
+                if source_label:
+                    q = q.filter(Item.source_repository == source_label)
+                for row in q.limit(4).all():
+                    if row.id in seen_ids or not _docid_publication_id(row):
+                        continue
+                    seen_ids.add(row.id)
+                    out.append(_local_item_to_candidate(row))
+
         return out
+    finally:
+        session.close()
+
+
+def _fetch_local_query_docid_candidates(
+    item_id: int,
+    queries: List[str],
+    source_label: Optional[str] = None,
+    exclude_ids: Optional[Set[int]] = None,
+) -> List[Dict[str, Any]]:
+    """Fallback local DOCiD search matching tokens from LLM-generated queries."""
+    tokens: List[str] = []
+    seen_tokens: Set[str] = set()
+    for q in queries:
+        for tok in re.findall(r"[A-Za-z0-9]+", (q or "").lower()):
+            if len(tok) < 4 or tok in _QUERY_STOPWORDS or tok in seen_tokens:
+                continue
+            seen_tokens.add(tok)
+            tokens.append(tok)
+            if len(tokens) >= 6:
+                break
+        if len(tokens) >= 6:
+            break
+
+    if not tokens:
+        return []
+
+    excluded = set(exclude_ids or set())
+    excluded.add(item_id)
+
+    session = SessionLocal()
+    try:
+        token_clauses = [
+            or_(Item.title.ilike(f"%{tok}%"), Item.abstract.ilike(f"%{tok}%"))
+            for tok in tokens
+        ]
+        q = session.query(Item).filter(
+            Item.id != item_id,
+            or_(
+                Item.docid_publication_id.isnot(None),
+                Item.source_repository.ilike("DOCiD%"),
+            ),
+            or_(*token_clauses),
+        )
+        if source_label:
+            q = q.filter(Item.source_repository == source_label)
+
+        rows = q.limit(40).all()
+        scored: List[Tuple[int, Item]] = []
+        for row in rows:
+            if row.id in excluded or not _docid_publication_id(row):
+                continue
+            title_low = (row.title or "").lower()
+            abs_low = (row.abstract or "").lower()
+            score = 0
+            for tok in tokens:
+                if tok in title_low:
+                    score += 2
+                if tok in abs_low:
+                    score += 1
+            if score > 0:
+                scored.append((score, row))
+
+        scored.sort(key=lambda pair: (-pair[0], pair[1].id))
+        return [_local_item_to_candidate(row) for _, row in scored[:6]]
     finally:
         session.close()
 
@@ -853,8 +1004,9 @@ def _llm_verify_and_rank(
         "2. Judge ACTUAL contextual/topical relatedness from titles and abstracts. "
         "Reject boilerplate/superficial matches (e.g. 'Staff Publications', generic "
         "library digitization blurbs with no real topical or collection relation).\n"
-        "3. Aim for a useful balance of verified in-DOCiD works (especially across "
-        "different African institutions) AND high-value citing/online-discovered papers.\n"
+        "3. Whenever genuinely relevant `in_docid: true` candidates exist in the list, "
+        "ALWAYS include them alongside top citing/online candidates (do not omit genuine "
+        "`in_docid: true` matches just because external search returned many items).\n"
         "4. Return JSON strictly matching:\n"
         '{"selected": [{"idx": int, "relation_type": "cited_by"|"cites"|"mentions"|"related_work", '
         '"relevance_score": float (0.0-1.0), "reason": string (concise 1 sentence)}]}\n'
@@ -1150,6 +1302,34 @@ def _format_item_entry(
     }
 
 
+def _select_balanced(entries: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """Keep verified `in_docid` matches alongside top external discoveries."""
+    if len(entries) <= limit:
+        return list(entries)
+    in_doc = [e for e in entries if e.get("in_docid")]
+    ext = [e for e in entries if not e.get("in_docid")]
+    if not in_doc or not ext:
+        return list(entries[:limit])
+
+    in_doc.sort(key=lambda r: -float(r.get("relevance_score", 0.0)))
+    ext.sort(key=lambda r: -float(r.get("relevance_score", 0.0)))
+
+    keep_in_doc = min(len(in_doc), max(2, limit // 2))
+    chosen = list(in_doc[:keep_in_doc])
+    rem_ext = ext[: max(0, limit - len(chosen))]
+    chosen.extend(rem_ext)
+
+    if len(chosen) < limit:
+        for pool in (in_doc[keep_in_doc:], ext[len(rem_ext) :]):
+            for entry in pool:
+                if len(chosen) >= limit:
+                    break
+                chosen.append(entry)
+
+    chosen.sort(key=lambda r: -float(r.get("relevance_score", 0.0)))
+    return chosen
+
+
 def _load_cached_response(
     session,
     item_id: int,
@@ -1173,8 +1353,10 @@ def _load_cached_response(
         .all()
     )
     all_entries = [_format_item_entry(rec, it) for rec, it in rows]
-    filtered = [e for e in all_entries if e["in_docid"]] if docid_only else all_entries
-    selected = filtered[:limit]
+    if docid_only:
+        selected = [e for e in all_entries if e["in_docid"]][:limit]
+    else:
+        selected = _select_balanced(all_entries, limit)
     return {
         "related": selected,
         "mode": "llm_citation_discovery",
@@ -1298,6 +1480,19 @@ def related_by_llm_and_citations(
             raw_candidates: List[Dict[str, Any]] = list(mention_cands) + list(
                 local_cands
             )
+            if not is_sparse_archive and search_queries and len(local_cands) < 6:
+                raw_candidates.extend(
+                    _fetch_local_query_docid_candidates(
+                        item_id,
+                        search_queries,
+                        source_label=source_label,
+                        exclude_ids={
+                            c["existing_item_id"]
+                            for c in local_cands
+                            if c.get("existing_item_id")
+                        },
+                    )
+                )
             with ThreadPoolExecutor(max_workers=2) as pool2:
                 futures = []
                 if oa_work:
@@ -1344,9 +1539,9 @@ def related_by_llm_and_citations(
                 candidates = _deduplicate_and_tag_candidates(
                     persist_session, item_meta, raw_candidates
                 )
-                # Rank up to max(limit, 10) so cache satisfies both docid_only & full requests
+                # Rank up to max(limit + 6, 16) so both in-DOCiD and external hits persist
                 verified, model_used = _llm_verify_and_rank(
-                    groq, item_meta, candidates, limit=max(limit, 10)
+                    groq, item_meta, candidates, limit=max(limit + 6, 16)
                 )
 
                 # Replace cached recommendations atomically
@@ -1400,12 +1595,10 @@ def related_by_llm_and_citations(
                 state.error = None
                 persist_session.commit()
 
-                filtered = (
-                    [e for e in persisted_entries if e["in_docid"]]
-                    if docid_only
-                    else persisted_entries
-                )
-                selected = filtered[:limit]
+                if docid_only:
+                    selected = [e for e in persisted_entries if e["in_docid"]][:limit]
+                else:
+                    selected = _select_balanced(persisted_entries, limit)
                 return {
                     "related": selected,
                     "mode": "llm_citation_discovery",
