@@ -49,6 +49,7 @@ from uraas.database import (
     SessionLocal,
     db_year,
     db_year_month,
+    init_db,
 )
 from uraas.production_config import ProductionConfig
 from uraas.utils.analytics_cache import analytics_cache
@@ -56,6 +57,12 @@ from uraas.utils.pdf_downloader import stored_pdf_exists
 
 # Fail fast on insecure production config before the app even binds.
 config.validate()
+# Ensure new tables (e.g. related_recommendations, related_discovery_state)
+# exist on persistent volumes even if gunicorn starts without scripts/init_db.py.
+try:
+    init_db()
+except Exception as _db_init_exc:
+    logging.getLogger(__name__).warning("init_db at import skipped: %s", _db_init_exc)
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = config.DASHBOARD_SECRET_KEY
@@ -136,6 +143,7 @@ ADMIN_ENDPOINTS = {
     "admin_docid_ingest_record",
     "admin_docid_reclassify",
     "admin_docid_purge_source",
+    "admin_docid_related_discover",
     # Also reachable via a valid partner API key (see PARTNER_ENDPOINTS) - # that path is checked earlier in _enforce_authentication and returns
     # before this set is ever consulted. Listing them here only closes the
     # session-cookie path: without this, any logged-in VIEWER (meant to be
@@ -1421,12 +1429,20 @@ def related_keywords(item_id):
     limit = clamped_int("limit", 10, 1, 50)
     id_type = (request.args.get("id_type") or "").strip().lower()
     docid_only_raw = request.args.get("docid_only", "").strip().lower()
+    mode = (request.args.get("mode") or "auto").strip().lower()
+    refresh = request.args.get("refresh", "").strip().lower() in ("1", "true", "yes")
     try:
         if id_type == "docid":
             from uraas.services.docid_ingest import related_by_source_id
 
             docid_only = docid_only_raw not in ("0", "false", "no")
-            data = related_by_source_id(item_id, limit=limit, docid_only=docid_only)
+            data = related_by_source_id(
+                item_id,
+                limit=limit,
+                docid_only=docid_only,
+                mode=mode,
+                refresh=refresh,
+            )
             if data is None:
                 return api_error(
                     "No such DOCiD record has been ingested into URAAS. "
@@ -2373,21 +2389,32 @@ def docid_enrichment_one(publication_id):
 def docid_enrichment_related(publication_id):
     """Related records for one DOCiD publication, addressed by THEIR publication id.
 
-    By default returns only related records that also exist in DOCiD
-    (`docid_only=1`), each carrying `docid_publication_id` and `docid` so
-    DOCiD can look them up directly. Pass `?docid_only=0` to also include
-    URAAS-crawled records not yet registered in DOCiD.
+    Uses Groq LLM + OpenAlex/Europe PMC citations, mentions, and online paper
+    discovery when `GROQ_API_KEY` is configured (`?mode=auto|llm|keywords`).
+    When LLM mode is active and `docid_only` is omitted, defaults to
+    `docid_only=False` so newly discovered & ingested online papers are
+    returned alongside in-DOCiD matches. Pass `?docid_only=1` or `?docid_only=0`
+    to control filtering explicitly, and `?refresh=1` to bypass the TTL cache.
     """
     limit = clamped_int("limit", 10, 1, 50)
-    docid_only = request.args.get("docid_only", "1").lower() not in (
-        "0",
-        "false",
-        "no",
-    )
+    mode = (request.args.get("mode") or "auto").strip().lower()
+    refresh = request.args.get("refresh", "").strip().lower() in ("1", "true", "yes")
+    docid_only_raw = request.args.get("docid_only")
+    if docid_only_raw is None or docid_only_raw.strip() == "":
+        llm_active = config.LLM_RELATED_ENABLED and bool(config.GROQ_API_KEY)
+        docid_only = not (mode == "llm" or (mode == "auto" and llm_active))
+    else:
+        docid_only = docid_only_raw.strip().lower() not in ("0", "false", "no")
     try:
         from uraas.services.docid_ingest import related_by_source_id
 
-        data = related_by_source_id(publication_id, limit=limit, docid_only=docid_only)
+        data = related_by_source_id(
+            publication_id,
+            limit=limit,
+            docid_only=docid_only,
+            mode=mode,
+            refresh=refresh,
+        )
         if data is None:
             return api_error(
                 "No such DOCiD record has been ingested into URAAS. "
@@ -2554,6 +2581,49 @@ def admin_docid_reclassify():
     except Exception as e:
         logger.error(f"admin_docid_reclassify: {e}")
         return api_error(str(e))
+
+
+@app.route("/api/admin/docid/related/discover", methods=["POST"])
+def admin_docid_related_discover():
+    """Pre-warm or refresh LLM + citation/mention discovery for DOCiD ids (admin only)."""
+    payload = request.get_json(silent=True) or {}
+    raw_ids = payload.get("publication_ids") or []
+    if not isinstance(raw_ids, list):
+        return api_error("publication_ids must be a list", 400)
+    try:
+        limit = max(1, min(int(payload.get("limit", 10)), 50))
+    except (TypeError, ValueError):
+        limit = 10
+    refresh = bool(payload.get("refresh", False))
+    try:
+        from uraas.services.docid_ingest import related_by_source_id
+
+        results = []
+        for pub_id in raw_ids[:25]:
+            res = related_by_source_id(
+                str(pub_id),
+                limit=limit,
+                docid_only=False,
+                mode="llm",
+                refresh=refresh,
+            )
+            if res is None:
+                results.append({"publication_id": str(pub_id), "status": "not_found"})
+            else:
+                results.append(
+                    {
+                        "publication_id": str(pub_id),
+                        "status": "ok",
+                        "mode": res.get("mode"),
+                        "count": res.get("count", 0),
+                        "ingested_new_count": res.get("ingested_new_count", 0),
+                        "cached": res.get("cached", False),
+                    }
+                )
+        return jsonify({"status": "ok", "results": results})
+    except Exception as exc:
+        logger.error(f"admin_docid_related_discover: {exc}")
+        return api_error(str(exc))
 
 
 @app.route("/api/admin/docid/purge-source", methods=["POST"])

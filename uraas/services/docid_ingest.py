@@ -741,10 +741,17 @@ def related_by_source_id(
     limit: int = 10,
     source_label: Optional[str] = None,
     docid_only: bool = True,
+    mode: str = "auto",
+    refresh: bool = False,
 ) -> Optional[Dict]:
-    """Thematically related records for one DOCiD publication, addressed by
-    DOCiD's own publication id.
+    """Related records for one DOCiD publication, addressed by DOCiD's own id.
+
+    Uses Groq LLM + OpenAlex/Europe PMC citations, mentions, and online
+    discovery when enabled and `GROQ_API_KEY` is configured (`mode="auto"` or
+    `"llm"`), falling back cleanly to keyword overlap (`mode="keywords"`).
     """
+    import os
+
     from uraas.services.keyword_service import related_by_keywords
 
     label = source_label or config.DOCID_SOURCE_LABEL
@@ -758,6 +765,38 @@ def related_by_source_id(
     finally:
         session.close()
 
+    eff_mode = (mode or "auto").strip().lower()
+    use_llm = eff_mode == "llm" or (
+        eff_mode == "auto"
+        and config.LLM_RELATED_ENABLED
+        and bool(config.GROQ_API_KEY)
+        and not os.getenv("PYTEST_CURRENT_TEST")
+    )
+    if use_llm:
+        from uraas.services.llm_related_service import related_by_llm_and_citations
+
+        res = related_by_llm_and_citations(
+            item_id,
+            limit=limit,
+            source_label=label,
+            docid_only=docid_only,
+            refresh=refresh,
+        )
+        related = res["related"]
+        return {
+            "docid_publication_id": str(publication_id),
+            "uraas_item_id": item_id,
+            "docid": docid,
+            "count": len(related),
+            "related": related,
+            "mode": res["mode"],
+            "model": res["model"],
+            "cached": res["cached"],
+            "ingested_new_count": res["ingested_new_count"],
+            "in_docid_count": res["in_docid_count"],
+            "external_count": res["external_count"],
+        }
+
     related = related_by_keywords(
         item_id, limit=limit, source_label=label, docid_only=docid_only
     )
@@ -767,6 +806,12 @@ def related_by_source_id(
         "docid": docid,
         "count": len(related),
         "related": related,
+        "mode": "keywords",
+        "model": None,
+        "cached": False,
+        "ingested_new_count": 0,
+        "in_docid_count": sum(1 for r in related if r.get("docid_publication_id")),
+        "external_count": sum(1 for r in related if not r.get("docid_publication_id")),
     }
 
 

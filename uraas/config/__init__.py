@@ -237,6 +237,36 @@ class Config:
     NCBI_API_KEY = os.getenv("NCBI_API_KEY", "")
     LENS_API_KEY = os.getenv("LENS_API_KEY", "")
 
+    # -- Groq LLM + citation/mention online related-DOCiD discovery -----------
+    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+    GROQ_API_URL = os.getenv(
+        "GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions"
+    )
+    GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    GROQ_FAST_MODEL = os.getenv("GROQ_FAST_MODEL", "openai/gpt-oss-20b")
+    GROQ_FALLBACK_MODELS = [
+        m.strip()
+        for m in os.getenv(
+            "GROQ_FALLBACK_MODELS", "openai/gpt-oss-20b,qwen/qwen3.8-27b"
+        ).split(",")
+        if m.strip()
+    ]
+    LLM_RELATED_ENABLED = os.getenv("URAAS_LLM_RELATED_ENABLED", "true").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    RELATED_CACHE_TTL_HOURS = int(os.getenv("URAAS_RELATED_CACHE_TTL_HOURS", "168"))
+    PUSH_RELATED_TO_DOCID = os.getenv(
+        "URAAS_PUSH_RELATED_TO_DOCID", "false"
+    ).lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
 
 config = Config()
 

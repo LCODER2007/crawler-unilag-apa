@@ -450,6 +450,31 @@ This guard lives at the partner API boundary
 ingest and not in the analytics engine, because it is a statement about who
 is asking rather than about the data.
 
+## LLM + citation/mention online discovery for Related DOCiDs
+
+`uraas/services/llm_related_service.py` powers `/api/docid/enrichment/<publication_id>/related`
+(and `/api/keywords/<publication_id>/related?id_type=docid&mode=auto|llm`) when
+`GROQ_API_KEY` is configured:
+
+- Resolves the primary record on OpenAlex (exact ID/DOI or strict `>= 0.88`
+  title similarity guard) to pull real inbound `cited_by`, outbound `cites`,
+  and co-citation neighbours.
+- Searches Europe PMC and OpenAlex full-text for direct `mentions`.
+- Generates up to 2 scholarly search queries via Groq's fast model
+  (`openai/gpt-oss-20b`), flagging sparse archival records (e.g. digitized
+  music letters) so broad web search does not inject irrelevant noise.
+- Reranks up to 24 grounded candidates (online + local DOCiD abstract shortlist)
+  with Groq (`openai/gpt-oss-120b`, fallback `openai/gpt-oss-20b`,
+  `qwen/qwen3.8-27b`), rejecting invalid indices and weak scores (`< 0.55`).
+- Persists newly discovered online papers into `items`
+  (`source_repository="OpenAlex|EuropePMC|Crossref (Related Discovery)"`),
+  writes verified citation edges to `citations`, caches results in
+  `related_recommendations` / `related_discovery_state` (`URAAS_RELATED_CACHE_TTL_HOURS`),
+  and supports opt-in push to DOCiD via `URAAS_PUSH_RELATED_TO_DOCID=true`.
+
+Admin pre-warming / batch refresh is exposed at
+`POST /api/admin/docid/related/discover` (`{"publication_ids": [...], "limit": 10, "refresh": false}`).
+
 ## Open questions for the Africa PID Alliance
 
 In priority order:

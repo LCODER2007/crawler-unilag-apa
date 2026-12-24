@@ -289,6 +289,11 @@ SPACE_VARIABLES = [
     ("DOCID_API_URL", "https://docid.africapidalliance.org/api"),
     ("DOCID_INGEST_API_URL", "https://docid.africapidalliance.org/api"),
     ("DOCID_SOURCE_LABEL", "DOCiD (production)"),
+    ("URAAS_LLM_RELATED_ENABLED", "true"),
+    ("GROQ_MODEL", "openai/gpt-oss-120b"),
+    ("GROQ_FAST_MODEL", "openai/gpt-oss-20b"),
+    ("URAAS_RELATED_CACHE_TTL_HOURS", "168"),
+    ("URAAS_PUSH_RELATED_TO_DOCID", "false"),
 ]
 
 # Set as HF *Secrets*, never Variables - a Variable is readable by anyone who
@@ -307,6 +312,7 @@ SPACE_SECRETS = [
     "DSPACE_PASSWORD",
     "DOCID_EMAIL",
     "DOCID_PASSWORD",
+    "GROQ_API_KEY",
 ]
 
 
@@ -333,7 +339,9 @@ def _secrets_checklist() -> str:
     lines.append("  Secrets (set as Secrets, not Variables):")
     for key in SPACE_SECRETS:
         value = os.getenv(key)
-        lines.append(f"    {key:<{width}} = {value if value else '<not set locally>'}")
+        lines.append(
+            f"    {key:<{width}} = {'<set locally>' if value else '<not set locally>'}"
+        )
     lines.append("")
     lines.append("  Dashboard logins are whatever ADMIN_PASSWORD_HASH and")
     lines.append("  VIEWER_PASSWORD_HASH above were generated from. To rotate:")

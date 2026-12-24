@@ -426,8 +426,61 @@ class ApiKey(Base):
     revoked_at = Column(DateTime)
 
 
+class RelatedRecommendation(Base):
+    """LLM-verified, grounded related-paper recommendations (citations, mentions,
+    online discoveries, and local DOCiD neighbours) cached per source item."""
+
+    __tablename__ = "related_recommendations"
+
+    id = Column(Integer, primary_key=True)
+    source_item_id = Column(
+        Integer,
+        ForeignKey("items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    related_item_id = Column(
+        Integer,
+        ForeignKey("items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    relation_type = Column(
+        String(40), nullable=False, default="related_work"
+    )  # cited_by | cites | mentions | related_work
+    relevance_score = Column(Float, nullable=False, default=0.0)
+    reason = Column(Text)
+    discovery_source = Column(String(64))
+    model_name = Column(String(80))
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class RelatedDiscoveryState(Base):
+    """Per-item cache/audit record for the last LLM + online discovery run."""
+
+    __tablename__ = "related_discovery_state"
+
+    item_id = Column(
+        Integer,
+        ForeignKey("items.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    last_checked_at = Column(DateTime, default=datetime.utcnow)
+    status = Column(String(40), default="ok")
+    candidate_count = Column(Integer, default=0)
+    selected_count = Column(Integer, default=0)
+    ingested_new_count = Column(Integer, default=0)
+    model_name = Column(String(80))
+    error = Column(Text)
+
+
 # -- Indexes for query performance ---------------------------------------------
 # ix_items_docid is auto-created by index=True on Item.docid - no duplicate needed
+Index(
+    "ix_related_rec_source_target",
+    RelatedRecommendation.source_item_id,
+    RelatedRecommendation.related_item_id,
+)
 Index("ix_items_language", Item.language_code)
 Index("ix_items_content_type", Item.content_type)
 Index("ix_items_created_at", Item.created_at)

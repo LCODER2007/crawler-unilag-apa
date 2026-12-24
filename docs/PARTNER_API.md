@@ -348,18 +348,63 @@ volume alone. `?limit=` 1-50, default 10.
   `/api/citations/<id>/graph`.
 
 ### `GET /api/docid/enrichment/<publication_id>/related`
-Recommended endpoint for DOCiD: identical thematic keyword matching, addressed
-directly by DOCiD's own publication id (`<publication_id>`). Defaults to
-`?docid_only=1` (pass `?docid_only=0` to include URAAS-only records too) and
-`?limit=` 1-50 (default 10).
+Recommended endpoint for DOCiD: addressed directly by DOCiD's own publication
+id (`<publication_id>`). When `GROQ_API_KEY` is configured and
+`URAAS_LLM_RELATED_ENABLED=true`, runs the grounded **LLM + citation/mention +
+online discovery** pipeline (`uraas/services/llm_related_service.py`) combining:
+
+1. Direct OpenAlex citation & reference graph (`cited_by`, `cites`, co-citation).
+2. Full-text mention discovery across Europe PMC and OpenAlex.
+3. Context-aware online scholarly search (skipping broad web search for sparse
+   archival scans).
+4. Local DOCiD corpus shortlist enriched with abstracts.
+5. Groq contextual reranking (`openai/gpt-oss-120b`) returning strictly
+   grounded candidates with natural-language explanations, persisting newly
+   discovered online papers into URAAS's database and caching results.
+
+Query parameters:
+- `?limit=` 1-50 (default 10)
+- `?mode=auto|llm|keywords` (default `auto`; falls back to keywords cleanly if
+  Groq is unavailable or unconfigured)
+- `?docid_only=1|0` (defaults to `0` when LLM mode is active so newly
+  discovered online papers are included; `1` when strictly filtering to records
+  already holding a `docid_publication_id`)
+- `?refresh=1` to bypass the TTL cache (`URAAS_RELATED_CACHE_TTL_HOURS`, default
+  168h)
 
 ```json
 {
-  "docid_publication_id": "5219",
-  "uraas_item_id": 3905,
-  "docid": "uon/6e03e1fd-4ade-4539-80b3-7fe209e07068",
-  "count": 1,
-  "related": [ { "id": 49, "docid_publication_id": "4185", "docid": "uon/0ed2b8a0-3a5e-4b27-a761-24604ee90bd4", "title": "...", "doi": "...", "year": 2008, "shared_keywords": ["..."], "overlap_score": 0.0811 } ]
+  "docid_publication_id": "6836",
+  "uraas_item_id": 5054,
+  "docid": "20.500.14351/a761f0a4b57c376cf490",
+  "mode": "llm_citation_discovery",
+  "model": "openai/gpt-oss-120b",
+  "cached": false,
+  "ingested_new_count": 4,
+  "in_docid_count": 1,
+  "external_count": 4,
+  "count": 5,
+  "related": [
+    {
+      "id": 5102,
+      "docid_publication_id": null,
+      "docid": "",
+      "in_docid": false,
+      "title": "...",
+      "authors": ["..."],
+      "institution": "...",
+      "doi": "10.1000/...",
+      "url": "https://doi.org/10.1000/...",
+      "openalex_id": "W1234567890",
+      "year": 2024,
+      "relation_type": "cited_by",
+      "reason": "Cites this work directly and analyzes African AI data governance.",
+      "relevance_score": 0.91,
+      "overlap_score": 0.91,
+      "discovery_source": "OpenAlex Citations",
+      "shared_keywords": []
+    }
+  ]
 }
 ```
 
